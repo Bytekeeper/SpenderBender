@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 const DB_FILE: &str = "spenben.sqlite";
 const PHOTO_EXTENSIONS: [&str; 3] = ["jpg", "jpeg", "png"];
 
-#[derive(clap::Args)]
+#[derive(clap::Args, Clone)]
 pub struct Dirs {
     /// Data folder with receipts/, statements/ and the database
     #[arg(long, default_value = "data")]
@@ -108,14 +108,9 @@ pub fn rebuild(dirs: &Dirs, reread: bool) -> Result<()> {
     Ok(())
 }
 
-/// Stores a photo under its content hash, reads it and puts it into the database.
-/// Returns the stored receipt; adding the same photo twice does no harm.
-pub fn add_receipt(
-    dirs: &Dirs,
-    ocr: &mut Option<Ocr>,
-    bytes: &[u8],
-    extension: &str,
-) -> Result<StoredReceipt> {
+/// Stores a photo under its content hash and returns its path. Storing the same photo twice
+/// does no harm.
+pub fn store_photo(dirs: &Dirs, bytes: &[u8], extension: &str) -> Result<PathBuf> {
     let extension = extension.to_lowercase();
     if !PHOTO_EXTENSIONS.contains(&extension.as_str()) {
         bail!("Unsupported photo type '{extension}'");
@@ -128,12 +123,49 @@ pub fn add_receipt(
     std::fs::create_dir_all(&receipts)?;
     let path = receipts.join(format!("{hash}.{extension}"));
     if !path.exists() {
-        std::fs::write(&path, bytes)?;
+        // Write under another name first, so the server never reads a half-written photo.
+        let tmp = path.with_extension("part");
+        std::fs::write(&tmp, bytes)?;
+        std::fs::rename(&tmp, &path)?;
     }
+    Ok(path)
+}
+
+/// Reads a stored photo and puts it into the database, replacing an earlier reading.
+pub fn process_photo(dirs: &Dirs, ocr: &mut Option<Ocr>, path: &Path) -> Result<StoredReceipt> {
     let formats = receipt::load_formats(&dirs.formats.join("receipts"))?;
-    let stored = read_photo(&path, &formats, &dirs.models, ocr, false)?;
-    db::put_receipt(&db::open(&dirs.data.join(DB_FILE))?, &stored)?;
+    let stored = read_photo(path, &formats, &dirs.models, ocr, false)?;
+    db::put_receipt(&open_db(dirs)?, &stored)?;
     Ok(stored)
+}
+
+/// Finds a stored photo by its content hash.
+pub fn find_photo(dirs: &Dirs, hash: &str) -> Option<PathBuf> {
+    if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    PHOTO_EXTENSIONS
+        .iter()
+        .map(|ext| dirs.data.join("receipts").join(format!("{hash}.{ext}")))
+        .find(|path| path.exists())
+}
+
+/// Photos that are stored but not yet in the database, e.g. because the server stopped
+/// before it read them.
+pub fn unprocessed_photos(dirs: &Dirs) -> Result<Vec<PathBuf>> {
+    let conn = open_db(dirs)?;
+    let mut unprocessed = Vec::new();
+    for path in list_files(&dirs.data.join("receipts"), &PHOTO_EXTENSIONS)? {
+        if db::receipt_summary(&conn, &file_name(&path))?.is_none() {
+            unprocessed.push(path);
+        }
+    }
+    Ok(unprocessed)
+}
+
+pub fn open_db(dirs: &Dirs) -> Result<rusqlite::Connection> {
+    std::fs::create_dir_all(&dirs.data)?;
+    db::open(&dirs.data.join(DB_FILE))
 }
 
 fn read_photo(
@@ -168,7 +200,12 @@ fn read_photo(
         Some(ocr) => ocr,
         None => ocr.insert(Ocr::load(models)?),
     };
-    let (text, parsed) = receipt::read_receipt(ocr, &receipt::load_photo(path)?, formats)?;
+    let read = receipt::load_photo(path).and_then(|img| receipt::read_receipt(ocr, &img, formats));
+    // A broken photo must not stop a rebuild; it shows up as unparsed with the error.
+    let (text, parsed) = match read {
+        Ok(read) => read,
+        Err(e) => (String::new(), Err(e)),
+    };
     // Without a matching format the up/down choice may be wrong, so read again next time.
     if parsed.is_ok() {
         std::fs::write(&cache, &text)?;
@@ -253,7 +290,7 @@ fn read_toml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     toml::from_str(&text).with_context(|| format!("Parsing {}", path.display()))
 }
 
-fn file_name(path: &Path) -> String {
+pub fn file_name(path: &Path) -> String {
     path.file_name()
         .unwrap_or_default()
         .to_string_lossy()

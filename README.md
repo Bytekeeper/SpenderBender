@@ -35,3 +35,35 @@ cargo run --release -p receipt -- models formats/receipts photo.jpg
 
 If the items don't add up to the printed total, the OCR text is printed. Save it as `.txt`,
 fix it, and pass the `.txt` file instead of the photo.
+
+### Data folder and database
+
+`spenben` keeps the sources in `data/` and derives an SQLite database from them:
+
+```text
+data/receipts/<sha256>.jpg               photo
+data/receipts/<sha256>.txt               hand-corrected text, wins over OCR
+data/statements/<account>/account.toml   format = "dkb_new"
+data/statements/<account>/*.csv          bank exports, overlaps are counted once
+```
+
+```sh
+spenben add-receipt photo.jpg   # store and read one photo
+spenben rebuild                 # recreate data/spenben.sqlite from data/
+```
+
+### Server for the phone app
+
+```sh
+export SPENBEN_TOKEN=$(openssl rand -hex 32)   # the app needs the same token
+spenben serve --listen 10.0.0.1:8080           # the server's WireGuard address
+```
+
+- `POST /receipts`, body: the photo, `Content-Type: image/jpeg` or `image/png`.
+  Answers `202 {"id": ..., "status": "pending"}`, or `200` with the result if the photo is known.
+- `GET /receipts/<id>`: `status` is `pending`, `ok`, `unbalanced` (items don't add up to
+  the total) or `unparsed` (see `error`).
+
+Both need `Authorization: Bearer <token>`. The server speaks plain HTTP: WireGuard encrypts
+the traffic, the token keeps out other devices in the VPN. Start it after the WireGuard
+interface is up, e.g. with `After=wg-quick@wg0.service` in a systemd unit.

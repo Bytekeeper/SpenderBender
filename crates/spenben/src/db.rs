@@ -3,7 +3,8 @@
 use crate::data::{StatementRow, StoredReceipt};
 use anyhow::Result;
 use receipt::Payment;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
 use std::path::Path;
 
 const SCHEMA: &str = "
@@ -115,4 +116,38 @@ pub fn insert_statement(
         ],
     )?;
     Ok(())
+}
+
+#[derive(Serialize)]
+pub struct ReceiptSummary {
+    pub status: String,
+    pub shop: Option<String>,
+    pub date: Option<String>,
+    pub time: Option<String>,
+    pub total_cents: Option<i64>,
+    pub items: i64,
+    pub error: Option<String>,
+}
+
+pub fn receipt_summary(conn: &Connection, photo: &str) -> Result<Option<ReceiptSummary>> {
+    let summary = conn
+        .query_row(
+            "select status, shop, date, time, total_cents,
+                    (select count(*) from item where receipt_id = receipt.id), error
+             from receipt where photo = ?1",
+            [photo],
+            |r| {
+                Ok(ReceiptSummary {
+                    status: r.get(0)?,
+                    shop: r.get(1)?,
+                    date: r.get(2)?,
+                    time: r.get(3)?,
+                    total_cents: r.get(4)?,
+                    items: r.get(5)?,
+                    error: r.get(6)?,
+                })
+            },
+        )
+        .optional()?;
+    Ok(summary)
 }

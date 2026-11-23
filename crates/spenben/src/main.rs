@@ -1,5 +1,6 @@
 mod data;
 mod db;
+mod server;
 
 use ahash::*;
 use anyhow::{anyhow, bail, Context, Result};
@@ -13,6 +14,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fmt::{Display, Error, Formatter};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use tokio::runtime::Runtime;
 use warp::Filter;
@@ -67,6 +69,14 @@ enum Command {
     /// Add a receipt photo to the data folder and the database
     AddReceipt {
         photo: PathBuf,
+        #[command(flatten)]
+        dirs: data::Dirs,
+    },
+    /// Receive receipt photos from the phone app. Needs the token in SPENBEN_TOKEN.
+    Serve {
+        /// Address to listen on. Use the WireGuard address, so only the VPN can reach it.
+        #[arg(long, default_value = "127.0.0.1:8080")]
+        listen: SocketAddr,
         #[command(flatten)]
         dirs: data::Dirs,
     },
@@ -375,7 +385,8 @@ fn main() -> Result<()> {
         Command::AddReceipt { photo, dirs } => {
             let bytes = std::fs::read(&photo)?;
             let extension = photo.extension().and_then(|e| e.to_str()).unwrap_or("");
-            let stored = data::add_receipt(&dirs, &mut None, &bytes, extension)?;
+            let path = data::store_photo(&dirs, &bytes, extension)?;
+            let stored = data::process_photo(&dirs, &mut None, &path)?;
             match &stored.parsed {
                 Ok(r) if r.is_balanced() => println!(
                     "{}: {} items, {} {:?}",
@@ -392,6 +403,7 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        Command::Serve { listen, dirs } => server::serve(dirs, listen),
     }
 }
 
