@@ -1,0 +1,10 @@
+name = "REWE"
+detect = '(?i)\bREWE\b'
+# Name, price, tax class (A/B). OCR often reads "B" as "8".
+item = '^(?P<name>.+?)\s+(?P<price>-?\d+[,.]\d\d-?)\s+[AB8]$'
+total = '(?i)^SUMME\D*(?P<price>\d+[,.]\d\d)'
+date = '(?P<date>\d\d\.\d\d\.\d{4})'
+date_format = "%d.%m.%Y"
+time = '(?i)Uhrzeit:?\s*(?P<time>\d\d:\d\d)'
+card = '(?im)^Geg\.\s*(EC|Girocard|Maestro|Mastercard|Visa|Kreditkarte)'
+cash = '(?im)^Geg\.\s*Bar'

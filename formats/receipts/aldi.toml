@@ -1,0 +1,14 @@
+name = "ALDI"
+# OCR often reads the "I" as "T" or "1".
+detect = '(?i)\bALD[IT1]\b'
+# Article number, name, price, tax class (A/B). Tolerates common OCR damage: a stray
+# character before the price, "‚" for the comma, and a wrong or missing tax letter.
+item = '^(?P<article>\S+)\s+(?P<name>.+?)\s+\D?(?P<price>-?\d+[,.‚]\d\d-?)(\s+\S)?$'
+# Card payments print "Betrag"; the letter-spaced "S u m m e" often has its price on the next line.
+total = '(?i)^(Betrag|S\s*u\s*m\s*m\s*e)\D*(?P<price>\d+[,.]\d\d)'
+date = '(?P<date>\d\d\.\d\d\.\d{4})'
+date_format = "%d.%m.%Y"
+time = '\d\d\.\d\d\.\d{4}\s+(?P<time>\d\d:\d\d)'
+card = '(?im)^(Bezahlung\b|Kartennr)'
+# Not yet checked against a real cash receipt.
+cash = '(?im)^(Bar|Rückgeld)\b'

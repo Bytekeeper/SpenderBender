@@ -1,0 +1,367 @@
+//! Text recognition with the PaddleOCR PP-OCRv6 models, run by tract.
+//! The pre- and post-processing must match what the models were trained with.
+
+use anyhow::{Context, Result};
+use image::imageops::{self, FilterType};
+use image::{GrayImage, Luma, Rgb, RgbImage};
+use imageproc::geometric_transformations::{Border, Interpolation, Projection, warp_into};
+use imageproc::geometry::min_area_rect;
+use imageproc::point::Point;
+use imageproc::region_labelling::{Connectivity, connected_components};
+use std::path::Path;
+use tract_onnx::prelude::*;
+
+pub const DET_MODEL: &str = "pp-ocrv6_small_det.onnx";
+pub const REC_MODEL: &str = "pp-ocrv6_small_rec.onnx";
+pub const DICT: &str = "ppocrv6_dict.txt";
+
+/// tract can't resolve symbolic sizes in the detection model, so its input is always this square.
+const DET_SIZE: usize = 960;
+const REC_HEIGHT: usize = 48;
+const REC_MIN_WIDTH: usize = 320;
+
+pub struct Ocr {
+    det: Model,
+    rec: Model,
+    /// Index 0 is the CTC "blank", the last entry is the space.
+    chars: Vec<char>,
+}
+
+type Model = Arc<TypedRunnableModel>;
+type Corners = [(f32, f32); 4];
+
+impl Ocr {
+    /// Loads the model files from `dir`.
+    pub fn load(dir: &Path) -> Result<Self> {
+        let onnx = tract_onnx::onnx()
+            .with_ignore_output_shapes(true)
+            .with_ignore_value_info(true);
+        let det = onnx
+            .model_for_path(dir.join(DET_MODEL))
+            .with_context(|| format!("Loading {DET_MODEL} from {}", dir.display()))?
+            .with_input_fact(0, f32::fact([1, 3, DET_SIZE, DET_SIZE]).into())?
+            .into_optimized()?
+            .into_runnable()?;
+        let rec = onnx
+            .model_for_path(dir.join(REC_MODEL))
+            .with_context(|| format!("Loading {REC_MODEL} from {}", dir.display()))?;
+        let width = rec.sym("W");
+        let rec = rec
+            .with_input_fact(
+                0,
+                f32::fact([1.to_dim(), 3.to_dim(), REC_HEIGHT.to_dim(), width.to_dim()]).into(),
+            )?
+            .into_optimized()?
+            .into_runnable()?;
+        let dict = std::fs::read_to_string(dir.join(DICT))
+            .with_context(|| format!("Loading {DICT} from {}", dir.display()))?;
+        let mut chars = vec!['\0'];
+        chars.extend(dict.lines().map(|line| line.chars().next().unwrap_or(' ')));
+        chars.push(' ');
+        Ok(Self { det, rec, chars })
+    }
+
+    /// Returns the text of the image line by line.
+    pub fn read(&self, img: &RgbImage) -> Result<String> {
+        // Straighten the photo first, so text lines are horizontal and plain rectangles fit them.
+        // Cropping to the text matters as much: detection sees the image scaled to 960 pixels.
+        let mut boxes = self.detect(img)?;
+        let mut angle = text_angle(&boxes);
+        // The detector is trained on horizontal text; a lossless quarter turn makes it so.
+        let turned;
+        let img = if angle.abs() > 45_f32.to_radians() {
+            turned = imageops::rotate90(img);
+            boxes = self.detect(&turned)?;
+            angle = text_angle(&boxes);
+            &turned
+        } else {
+            img
+        };
+        if boxes.is_empty() {
+            return Ok(String::new());
+        }
+        let straight = straighten_and_crop(img, &boxes, -angle);
+        let regions: Vec<(u32, u32, u32, u32)> = self
+            .detect(&straight)?
+            .iter()
+            .map(|corners| bounds(corners, straight.width(), straight.height()))
+            .filter(|(x0, y0, x1, y1)| x1 > x0 && y1 > y0)
+            .collect();
+        // Recognition takes most of the time, and the text boxes are independent.
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let chunk_size = regions.len().div_ceil(threads).max(1);
+        let texts: Vec<String> = std::thread::scope(|scope| {
+            let handles: Vec<_> = regions
+                .chunks(chunk_size)
+                .map(|chunk| {
+                    scope.spawn(|| {
+                        chunk
+                            .iter()
+                            .map(|&(x0, y0, x1, y1)| {
+                                self.recognize(
+                                    &imageops::crop_imm(&straight, x0, y0, x1 - x0, y1 - y0)
+                                        .to_image(),
+                                )
+                            })
+                            .collect::<Result<Vec<_>>>()
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("recognition thread panicked"))
+                .collect::<Result<Vec<_>>>()
+        })?
+        .into_iter()
+        .flatten()
+        .collect();
+        let words = regions
+            .iter()
+            .zip(texts)
+            .filter(|(_, text)| !text.trim().is_empty())
+            .map(|(&(x0, y0, _, y1), text)| Word {
+                y_center: (y0 + y1) as f32 / 2.0,
+                height: (y1 - y0) as f32,
+                x: x0 as f32,
+                text: text.trim().to_string(),
+            })
+            .collect();
+        Ok(join_lines(words))
+    }
+
+    /// DB text detection: the model gives a "text here" probability per pixel; each connected
+    /// region above the threshold becomes one text box.
+    fn detect(&self, img: &RgbImage) -> Result<Vec<Corners>> {
+        let scale = DET_SIZE as f32 / img.width().max(img.height()) as f32;
+        let w = ((img.width() as f32 * scale) as u32).clamp(1, DET_SIZE as u32);
+        let h = ((img.height() as f32 * scale) as u32).clamp(1, DET_SIZE as u32);
+        let small = imageops::resize(img, w, h, FilterType::Triangle);
+        // ImageNet mean/std, but in BGR channel order, as PaddleOCR trains with OpenCV images.
+        let mean = [0.485, 0.456, 0.406];
+        let std = [0.229, 0.224, 0.225];
+        let input =
+            tract_ndarray::Array4::from_shape_fn((1, 3, DET_SIZE, DET_SIZE), |(_, c, y, x)| {
+                if x as u32 >= w || y as u32 >= h {
+                    return 0.0;
+                }
+                let v = small.get_pixel(x as u32, y as u32)[2 - c] as f32 / 255.0;
+                (v - mean[c]) / std[c]
+            });
+        let output = self.det.run(tvec!(input.into_tensor().into()))?;
+        let prob = output[0].to_plain_array_view::<f32>()?;
+
+        let bitmap = GrayImage::from_fn(w, h, |x, y| {
+            Luma([(prob[[0, 0, y as usize, x as usize]] > 0.3) as u8])
+        });
+        let labels = connected_components(&bitmap, Connectivity::Eight, Luma([0]));
+        let count = labels.pixels().map(|l| l[0]).max().unwrap_or(0) as usize;
+        let mut regions: Vec<(Vec<Point<i32>>, f32)> = vec![(Vec::new(), 0.0); count + 1];
+        for (x, y, label) in labels.enumerate_pixels() {
+            if label[0] > 0 {
+                let region = &mut regions[label[0] as usize];
+                region.0.push(Point::new(x as i32, y as i32));
+                region.1 += prob[[0, 0, y as usize, x as usize]];
+            }
+        }
+
+        let mut boxes = Vec::new();
+        for (points, prob_sum) in regions.iter().skip(1) {
+            if points.len() < 4 || prob_sum / (points.len() as f32) < 0.6 {
+                continue;
+            }
+            let rect = min_area_rect(points).map(|p| (p.x as f32 + 0.5, p.y as f32 + 0.5));
+            let center = (
+                rect.iter().map(|p| p.0).sum::<f32>() / 4.0,
+                rect.iter().map(|p| p.1).sum::<f32>() / 4.0,
+            );
+            let e1 = (rect[1].0 - rect[0].0, rect[1].1 - rect[0].1);
+            let e2 = (rect[2].0 - rect[1].0, rect[2].1 - rect[1].1);
+            // Pixel indices, so the real extent is one pixel larger.
+            let (l1, l2) = (e1.0.hypot(e1.1) + 1.0, e2.0.hypot(e2.1) + 1.0);
+            if l1.min(l2) < 3.0 {
+                continue;
+            }
+            let u1 = if l1 > 1.0 {
+                (e1.0 / (l1 - 1.0), e1.1 / (l1 - 1.0))
+            } else {
+                (1.0, 0.0)
+            };
+            let u2 = (-u1.1, u1.0);
+            // The model predicts shrunken text regions; PaddleOCR grows them back by this distance.
+            let d = l1 * l2 * 1.5 / (2.0 * (l1 + l2));
+            let (a, b) = (l1 / 2.0 + d, l2 / 2.0 + d);
+            let corner = |s1: f32, s2: f32| {
+                (
+                    (center.0 + s1 * a * u1.0 + s2 * b * u2.0) / scale,
+                    (center.1 + s1 * a * u1.1 + s2 * b * u2.1) / scale,
+                )
+            };
+            boxes.push([
+                corner(-1.0, -1.0),
+                corner(1.0, -1.0),
+                corner(1.0, 1.0),
+                corner(-1.0, 1.0),
+            ]);
+        }
+        Ok(boxes)
+    }
+
+    /// CRNN recognition with greedy CTC decoding.
+    fn recognize(&self, crop: &RgbImage) -> Result<String> {
+        let w =
+            ((REC_HEIGHT as f32 * crop.width() as f32 / crop.height() as f32).ceil() as u32).max(1);
+        let resized = imageops::resize(crop, w, REC_HEIGHT as u32, FilterType::Triangle);
+        let width = (w as usize).max(REC_MIN_WIDTH);
+        let input =
+            tract_ndarray::Array4::from_shape_fn((1, 3, REC_HEIGHT, width), |(_, c, y, x)| {
+                if x as u32 >= w {
+                    return 0.0;
+                }
+                resized.get_pixel(x as u32, y as u32)[2 - c] as f32 / 127.5 - 1.0
+            });
+        let output = self.rec.run(tvec!(input.into_tensor().into()))?;
+        let scores = output[0].to_plain_array_view::<f32>()?;
+        let mut text = String::new();
+        let mut previous = 0;
+        for step in scores.index_axis(tract_ndarray::Axis(0), 0).outer_iter() {
+            let best = step
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .map_or(0, |(i, _)| i);
+            if best != previous && best != 0 {
+                text.push(self.chars.get(best).copied().unwrap_or('?'));
+            }
+            previous = best;
+        }
+        Ok(text)
+    }
+}
+
+/// Main text direction in radians, in (-90°, 90°].
+fn text_angle(boxes: &[Corners]) -> f32 {
+    // Average of doubled angles, because a line at +89° and one at -89° point the same way.
+    // Long, thin boxes count more; nearly square ones (single letters) have no clear direction.
+    let (mut sx, mut sy) = (0.0, 0.0);
+    for b in boxes {
+        let e1 = (b[1].0 - b[0].0, b[1].1 - b[0].1);
+        let e2 = (b[2].0 - b[1].0, b[2].1 - b[1].1);
+        let (l1, l2) = (e1.0.hypot(e1.1), e2.0.hypot(e2.1));
+        let (edge, weight) = if l1 >= l2 {
+            (e1, l1 - l2)
+        } else {
+            (e2, l2 - l1)
+        };
+        let a = 2.0 * edge.1.atan2(edge.0);
+        sx += weight * a.cos();
+        sy += weight * a.sin();
+    }
+    sy.atan2(sx) / 2.0
+}
+
+/// Rotates around the image center by `angle` and crops to the given text boxes plus a margin.
+fn straighten_and_crop(img: &RgbImage, boxes: &[Corners], angle: f32) -> RgbImage {
+    let (cx, cy) = (img.width() as f32 / 2.0, img.height() as f32 / 2.0);
+    let (sin, cos) = angle.sin_cos();
+    let rotated = boxes.iter().flatten().map(|&(x, y)| {
+        (
+            cos * (x - cx) - sin * (y - cy),
+            sin * (x - cx) + cos * (y - cy),
+        )
+    });
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for (x, y) in rotated {
+        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+    }
+    let margin = (x1 - x0).max(y1 - y0) / 20.0;
+    let (x0, y0) = (x0 - margin, y0 - margin);
+    let (w, h) = (
+        (x1 + margin - x0).ceil() as u32,
+        (y1 + margin - y0).ceil() as u32,
+    );
+    let projection = Projection::translate(-x0, -y0)
+        * Projection::rotate(angle)
+        * Projection::translate(-cx, -cy);
+    let mut out = RgbImage::new(w, h);
+    warp_into(
+        img,
+        projection,
+        Interpolation::Bilinear,
+        Border::Constant(Rgb([0, 0, 0])),
+        &mut out,
+    );
+    out
+}
+
+fn bounds(corners: &Corners, width: u32, height: u32) -> (u32, u32, u32, u32) {
+    let clamp_x = |v: f32| v.clamp(0.0, width as f32) as u32;
+    let clamp_y = |v: f32| v.clamp(0.0, height as f32) as u32;
+    let xs = corners.iter().map(|p| p.0);
+    let ys = corners.iter().map(|p| p.1);
+    (
+        clamp_x(xs.clone().fold(f32::MAX, f32::min)),
+        clamp_y(ys.clone().fold(f32::MAX, f32::min)),
+        clamp_x(xs.fold(f32::MIN, f32::max).ceil()),
+        clamp_y(ys.fold(f32::MIN, f32::max).ceil()),
+    )
+}
+
+struct Word {
+    y_center: f32,
+    height: f32,
+    x: f32,
+    text: String,
+}
+
+/// Words whose vertical centers are closer than half a word height belong to the same line.
+fn join_lines(mut words: Vec<Word>) -> String {
+    words.sort_by(|a, b| a.y_center.total_cmp(&b.y_center));
+    let mut lines: Vec<Vec<Word>> = Vec::new();
+    for word in words {
+        match lines.last_mut() {
+            Some(line)
+                if (word.y_center - line[0].y_center).abs()
+                    < line[0].height.min(word.height) / 2.0 =>
+            {
+                line.push(word)
+            }
+            _ => lines.push(vec![word]),
+        }
+    }
+    let mut text = String::new();
+    for mut line in lines {
+        line.sort_by(|a, b| a.x.total_cmp(&b.x));
+        let words: Vec<&str> = line.iter().map(|w| w.text.as_str()).collect();
+        text.push_str(&words.join(" "));
+        text.push('\n');
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line_box(angle_deg: f32, length: f32, thickness: f32) -> Corners {
+        let (s, c) = angle_deg.to_radians().sin_cos();
+        [
+            (0.0, 0.0),
+            (length * c, length * s),
+            (length * c - thickness * s, length * s + thickness * c),
+            (-thickness * s, thickness * c),
+        ]
+    }
+
+    #[test]
+    fn text_angle_ignores_edge_direction_and_letters() {
+        // Lines near +-90° must average to 90°, not to 0°.
+        let boxes = [
+            line_box(89.0, 400.0, 40.0),
+            line_box(-89.0, 400.0, 40.0),
+            line_box(30.0, 42.0, 40.0),
+        ];
+        assert!((text_angle(&boxes).to_degrees().abs() - 90.0).abs() < 0.5);
+        let tilted = [line_box(7.0, 600.0, 40.0), line_box(187.0, 300.0, 40.0)];
+        assert!((text_angle(&tilted).to_degrees() - 7.0).abs() < 0.1);
+    }
+}

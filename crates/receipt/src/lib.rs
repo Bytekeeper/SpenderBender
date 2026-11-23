@@ -1,0 +1,288 @@
+pub mod ocr;
+
+use anyhow::{Context, Result, anyhow};
+use chrono::{NaiveDate, NaiveTime};
+use image::{DynamicImage, ImageDecoder, ImageReader, RgbImage, imageops};
+pub use ocr::Ocr;
+use regex::Regex;
+use serde::Deserialize;
+use std::path::Path;
+
+/// Layout of one shop's receipts, loaded from a TOML file.
+#[derive(Debug, Deserialize)]
+pub struct ShopFormat {
+    pub name: String,
+    /// Matches anywhere in the text if the receipt is from this shop.
+    #[serde(with = "serde_regex")]
+    pub detect: Regex,
+    /// Matches one item line; needs the named groups `name` and `price`, `article` is optional.
+    #[serde(with = "serde_regex")]
+    pub item: Regex,
+    /// Matches the total line; needs the named group `price`. Item lines after it are ignored.
+    #[serde(with = "serde_regex")]
+    pub total: Regex,
+    /// Needs the named group `date`.
+    #[serde(with = "serde_regex")]
+    pub date: Regex,
+    pub date_format: String,
+    /// Needs the named group `time` as HH:MM.
+    #[serde(with = "serde_regex", default)]
+    pub time: Option<Regex>,
+    /// Matches anywhere in the text if the receipt was paid by card.
+    #[serde(with = "serde_regex", default)]
+    pub card: Option<Regex>,
+    /// Matches anywhere in the text if the receipt was paid in cash.
+    #[serde(with = "serde_regex", default)]
+    pub cash: Option<Regex>,
+}
+
+/// Card payments have a matching bank statement line; cash payments don't.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Payment {
+    Card,
+    Cash,
+    Unknown,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Item {
+    /// The shop's article number, if it prints one. More stable than the abbreviated name.
+    pub article: Option<String>,
+    pub name: String,
+    pub cents: i64,
+}
+
+#[derive(Debug)]
+pub struct Receipt {
+    pub shop: String,
+    pub date: Option<NaiveDate>,
+    pub time: Option<NaiveTime>,
+    pub payment: Payment,
+    pub items: Vec<Item>,
+    pub total_cents: Option<i64>,
+}
+
+impl Receipt {
+    pub fn items_cents(&self) -> i64 {
+        self.items.iter().map(|it| it.cents).sum()
+    }
+
+    /// The items add up to the printed total, which makes OCR errors in prices unlikely.
+    pub fn is_balanced(&self) -> bool {
+        self.total_cents == Some(self.items_cents())
+    }
+}
+
+pub fn load_formats(dir: &Path) -> Result<Vec<ShopFormat>> {
+    let mut formats = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|ext| ext == "toml") {
+            let text = std::fs::read_to_string(&path)?;
+            formats.push(toml::from_str(&text).with_context(|| format!("{}", path.display()))?);
+        }
+    }
+    Ok(formats)
+}
+
+/// Loads a photo upright as far as its EXIF data knows.
+pub fn load_photo(path: &Path) -> Result<RgbImage> {
+    let mut decoder = ImageReader::open(path)?
+        .with_guessed_format()?
+        .into_decoder()?;
+    let orientation = decoder.orientation()?;
+    let mut img = DynamicImage::from_decoder(decoder)?;
+    // Phones often store the rotation as metadata instead of rotating the pixels.
+    img.apply_orientation(orientation);
+    Ok(img.to_rgb8())
+}
+
+/// Reads and parses a receipt photo. The OCR text comes back even if parsing fails,
+/// so a misread receipt can be fixed by hand, or a format written for a new shop.
+pub fn read_receipt(
+    ocr: &Ocr,
+    photo: &RgbImage,
+    formats: &[ShopFormat],
+) -> Result<(String, Result<Receipt>)> {
+    let text = ocr.read(photo)?;
+    let first = parse(&text, formats);
+    if first.as_ref().is_ok_and(Receipt::is_balanced) {
+        return Ok((text, first));
+    }
+    // Straightening can't tell up from down, and phones lying flat often store the wrong rotation.
+    let flipped_text = ocr.read(&imageops::rotate180(photo))?;
+    match parse(&flipped_text, formats) {
+        Ok(flipped) if flipped.is_balanced() || first.is_err() => Ok((flipped_text, Ok(flipped))),
+        _ => Ok((text, first)),
+    }
+}
+
+pub fn parse(text: &str, formats: &[ShopFormat]) -> Result<Receipt> {
+    let format = formats
+        .iter()
+        .find(|f| f.detect.is_match(text))
+        .ok_or_else(|| anyhow!("No shop format matches this receipt"))?;
+    let matches = |regex: &Option<Regex>| regex.as_ref().is_some_and(|r| r.is_match(text));
+    let payment = if matches(&format.card) {
+        Payment::Card
+    } else if matches(&format.cash) {
+        Payment::Cash
+    } else {
+        Payment::Unknown
+    };
+    let mut receipt = Receipt {
+        shop: format.name.clone(),
+        date: None,
+        time: None,
+        payment,
+        items: Vec::new(),
+        total_cents: None,
+    };
+    for line in text.lines().map(str::trim) {
+        if receipt.date.is_none()
+            && let Some(c) = format.date.captures(line)
+        {
+            receipt.date = NaiveDate::parse_from_str(&c["date"], &format.date_format).ok();
+        }
+        if receipt.time.is_none()
+            && let Some(c) = format.time.as_ref().and_then(|r| r.captures(line))
+        {
+            receipt.time = NaiveTime::parse_from_str(&c["time"], "%H:%M").ok();
+        }
+        if receipt.total_cents.is_some() {
+            continue;
+        }
+        if let Some(c) = format.total.captures(line) {
+            receipt.total_cents = Some(parse_cents(&c["price"]));
+        } else if let Some(c) = format.item.captures(line) {
+            receipt.items.push(Item {
+                article: c.name("article").map(|a| a.as_str().to_string()),
+                name: c["name"].trim().to_string(),
+                cents: parse_cents(&c["price"]),
+            });
+        }
+    }
+    Ok(receipt)
+}
+
+/// Expects exactly two decimals, which the format regexes enforce. Some shops print a
+/// discount as "0,50-", so a trailing minus also counts.
+fn parse_cents(price: &str) -> i64 {
+    let digits: String = price.chars().filter(char::is_ascii_digit).collect();
+    let cents: i64 = digits.parse().unwrap_or(0);
+    if price.contains('-') { -cents } else { cents }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_prices() {
+        assert_eq!(parse_cents("1,49"), 149);
+        assert_eq!(parse_cents("1.234,56"), 123456);
+        assert_eq!(parse_cents("-0,50"), -50);
+        assert_eq!(parse_cents("0,50-"), -50);
+    }
+
+    fn load_format(name: &str) -> Vec<ShopFormat> {
+        let path = format!(
+            "{}/../../formats/receipts/{name}.toml",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        vec![toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()]
+    }
+
+    fn item(article: Option<&str>, name: &str, cents: i64) -> Item {
+        Item {
+            article: article.map(str::to_string),
+            name: name.to_string(),
+            cents,
+        }
+    }
+
+    #[test]
+    fn parses_rewe_sample() {
+        let text = "\
+REWE
+Musterstr. 1
+12345 Musterstadt
+                     EUR
+BANANE CHIQUITA       1,49 B
+VOLLMILCH 1L          1,15 B
+PFAND 0,25 EURO       0,50 A
+  2 Stk x   0,25
+RABATT               -0,30 B
+--------------------------------------
+SUMME           EUR      2,84
+Geg. EC-Cash    EUR      2,84
+Datum: 21.11.2026
+Uhrzeit: 10:15:32 Uhr
+";
+        let receipt = parse(text, &load_format("rewe")).unwrap();
+        assert_eq!(receipt.shop, "REWE");
+        assert_eq!(receipt.date, NaiveDate::from_ymd_opt(2026, 11, 21));
+        assert_eq!(receipt.time, NaiveTime::from_hms_opt(10, 15, 0));
+        assert_eq!(receipt.payment, Payment::Card);
+        assert_eq!(receipt.total_cents, Some(284));
+        assert_eq!(receipt.items[1], item(None, "VOLLMILCH 1L", 115));
+        assert_eq!(receipt.items[3], item(None, "RABATT", -30));
+        assert!(receipt.is_balanced());
+    }
+
+    /// OCR output of a real Aldi photo, without the payment terminal details.
+    #[test]
+    fn parses_aldi_ocr_text() {
+        let text = "\
+ALDI SUD
+Musterstraße 1
+12345 Musterstadt
+EUR
+191682 Pommes Frites 1kg 1,59 A
+202730 River Zero 0,49 B
+80000291 Pfand 0,25 B
+202730 River Zero 0,49 B
+80000291 pfand 0,25 B
+191430 Laugenbrezeln 1,99 A
+480580 Bio-Haferdrink 11 0,90 B
+695651 Feucht. Topa 2x70 1,25 B
+540971 Bio NL Käsestücke 2,29 A
+507411 Bergbauernkäse 2,59 A
+166932 Heidelbeeren 300g 4,69 A
+651431 Veggie/Vegan Wurst 1,85 A
+186912 Trockenbackhefe 0,49 A
+166572 Himbeeren 125g 2,29 A
+775150 Babybel 200g 2,89 A
+523916 Recyc. Topa 8x220 2,55 B
+648517 Bio Tofu 400 360g 2,29 A
+229921 Gurke Stk 0,59 A
+K-U-N-D-E-N-B-E-L-E-G
+ALDI SUD 012-003
+Bezahlung DKB Visa Debit
+Betrag 29,73 EUR
+23.11.2026 12:50 T-ID 00000000
+APPROVED
+XX Zahlung erfolgt **
+summ 0 29.73
+16 Artikel
+VISA EUR 29,73
+A 07,0% Netto 22,01 MwSt 1,54
+B 19,0% Netto 5,19 MwSt 0.99
+";
+        let receipt = parse(text, &load_format("aldi")).unwrap();
+        assert_eq!(receipt.shop, "ALDI");
+        assert_eq!(receipt.date, NaiveDate::from_ymd_opt(2026, 11, 23));
+        assert_eq!(receipt.time, NaiveTime::from_hms_opt(12, 50, 0));
+        assert_eq!(receipt.payment, Payment::Card);
+        assert_eq!(receipt.items.len(), 18);
+        assert_eq!(
+            receipt.items[0],
+            item(Some("191682"), "Pommes Frites 1kg", 159)
+        );
+        assert_eq!(
+            receipt.items[8],
+            item(Some("540971"), "Bio NL Käsestücke", 229)
+        );
+        assert!(receipt.is_balanced());
+    }
+}
