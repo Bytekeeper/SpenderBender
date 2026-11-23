@@ -1,3 +1,6 @@
+mod data;
+mod db;
+
 use ahash::*;
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{Datelike, NaiveDate};
@@ -10,7 +13,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fmt::{Display, Error, Formatter};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tokio::runtime::Runtime;
 use warp::Filter;
 
@@ -50,7 +53,27 @@ impl From<NaiveDate> for MonthYear {
 }
 
 #[derive(Parser)]
-struct Args {
+enum Command {
+    /// Summarize one bank CSV file
+    Report(ReportArgs),
+    /// Recreate the database from the data folder
+    Rebuild {
+        #[command(flatten)]
+        dirs: data::Dirs,
+        /// Run OCR again instead of using cached OCR text, e.g. after a model update
+        #[arg(long)]
+        reread: bool,
+    },
+    /// Add a receipt photo to the data folder and the database
+    AddReceipt {
+        photo: PathBuf,
+        #[command(flatten)]
+        dirs: data::Dirs,
+    },
+}
+
+#[derive(clap::Args)]
+struct ReportArgs {
     /// CSV File to import
     file: PathBuf,
     /// Group mapping file
@@ -123,11 +146,12 @@ where
     d.deserialize_str(FieldVisitor)
 }
 
-fn import(file: PathBuf, config: ImportConfig, mut taker: impl FnMut(Record) -> ()) -> Result<()> {
+fn import(file: &Path, config: &ImportConfig, mut taker: impl FnMut(Record)) -> Result<()> {
     let date_format = &config.date_format;
     let number_locale = config
         .number_locale
-        .map(|locale| Locale::from_name(locale))
+        .as_deref()
+        .map(Locale::from_name)
         .transpose()?
         .unwrap_or(Locale::en);
 
@@ -198,7 +222,6 @@ fn import(file: PathBuf, config: ImportConfig, mut taker: impl FnMut(Record) -> 
                         .unwrap_or_else(|| (&value, "0"));
                     let int = x.0;
                     let fract = x.1.split_once(' ').map(|(r, _)| r).unwrap_or(x.1);
-                    eprintln!("---- {}.{}", int, fract);
                     let mut result =
                         int.parse_formatted::<_, i64>(&number_locale)
                             .with_context(|| {
@@ -207,7 +230,6 @@ fn import(file: PathBuf, config: ImportConfig, mut taker: impl FnMut(Record) -> 
                     result += fract.parse::<u64>()? as f64
                         * 10.0_f64.powf(-(fract.len() as f64))
                         * result.signum();
-                    eprintln!("==> {}", result);
                     amount = Some(result)
                 }
                 "description" => description = value.to_string(),
@@ -347,7 +369,33 @@ impl Groups {
 }
 
 fn main() -> Result<()> {
-    let args = Args::parse();
+    match Command::parse() {
+        Command::Report(args) => report(args),
+        Command::Rebuild { dirs, reread } => data::rebuild(&dirs, reread),
+        Command::AddReceipt { photo, dirs } => {
+            let bytes = std::fs::read(&photo)?;
+            let extension = photo.extension().and_then(|e| e.to_str()).unwrap_or("");
+            let stored = data::add_receipt(&dirs, &mut None, &bytes, extension)?;
+            match &stored.parsed {
+                Ok(r) if r.is_balanced() => println!(
+                    "{}: {} items, {} {:?}",
+                    stored.photo,
+                    r.items.len(),
+                    r.shop,
+                    r.date
+                ),
+                Ok(r) => println!(
+                    "{}: items don't add up to the total ({} {:?})",
+                    stored.photo, r.shop, r.date
+                ),
+                Err(e) => println!("{}: {e}", stored.photo),
+            }
+            Ok(())
+        }
+    }
+}
+
+fn report(args: ReportArgs) -> Result<()> {
     // let mut wtr = csv::WriterBuilder::new().from_path("tmp.csv")?;
     // wtr.serialize(Record {
     //     date: Date::from_iso_week_date(2022, 5, Wednesday)?,
@@ -368,7 +416,7 @@ fn main() -> Result<()> {
         .transpose()?
         .unwrap_or_else(|| GroupConfig::default());
     let mut groups = Groups::new(group_config)?;
-    import(args.file, import_config, |it| groups.push(it))?;
+    import(&args.file, &import_config, |it| groups.push(it))?;
     let result = groups.aggregate()?;
     if args.graph {
         let rt = Runtime::new()?;

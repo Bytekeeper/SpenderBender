@@ -1,0 +1,118 @@
+//! The SQLite database is a cache: `rebuild` recreates it from the data folder at any time.
+
+use crate::data::{StatementRow, StoredReceipt};
+use anyhow::Result;
+use receipt::Payment;
+use rusqlite::{params, Connection};
+use std::path::Path;
+
+const SCHEMA: &str = "
+create table if not exists receipt (
+    id integer primary key,
+    photo text not null unique,         -- file name in receipts/
+    status text not null,               -- ok | unbalanced | unparsed
+    text_source text not null,          -- ocr | manual
+    shop text,
+    date text,                          -- YYYY-MM-DD
+    time text,                          -- HH:MM
+    payment text,                       -- card | cash | unknown
+    total_cents integer,
+    items_cents integer,
+    error text
+);
+create table if not exists item (
+    receipt_id integer not null references receipt(id) on delete cascade,
+    position integer not null,
+    article text,
+    name text not null,
+    cents integer not null,
+    primary key (receipt_id, position)
+);
+create table if not exists statement (
+    id integer primary key,
+    account text not null,
+    source text not null,               -- CSV file name in statements/<account>/
+    date text not null,
+    party1 text not null,
+    party2 text not null,
+    description text not null,
+    cents integer not null
+);
+";
+
+pub fn open(path: &Path) -> Result<Connection> {
+    let conn = Connection::open(path)?;
+    conn.execute_batch("pragma foreign_keys = on;")?;
+    conn.execute_batch(SCHEMA)?;
+    Ok(conn)
+}
+
+/// Replaces an earlier reading of the same photo.
+pub fn put_receipt(conn: &Connection, stored: &StoredReceipt) -> Result<()> {
+    conn.execute("delete from receipt where photo = ?1", [&stored.photo])?;
+    let receipt = match &stored.parsed {
+        Ok(receipt) => receipt,
+        Err(e) => {
+            conn.execute(
+                "insert into receipt (photo, status, text_source, error) values (?1, 'unparsed', ?2, ?3)",
+                params![stored.photo, stored.text_source, e.to_string()],
+            )?;
+            return Ok(());
+        }
+    };
+    let status = if receipt.is_balanced() {
+        "ok"
+    } else {
+        "unbalanced"
+    };
+    let payment = match receipt.payment {
+        Payment::Card => "card",
+        Payment::Cash => "cash",
+        Payment::Unknown => "unknown",
+    };
+    conn.execute(
+        "insert into receipt (photo, status, text_source, shop, date, time, payment, total_cents, items_cents)
+         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            stored.photo,
+            status,
+            stored.text_source,
+            receipt.shop,
+            receipt.date.map(|d| d.to_string()),
+            receipt.time.map(|t| t.format("%H:%M").to_string()),
+            payment,
+            receipt.total_cents,
+            receipt.items_cents(),
+        ],
+    )?;
+    let receipt_id = conn.last_insert_rowid();
+    for (position, item) in receipt.items.iter().enumerate() {
+        conn.execute(
+            "insert into item (receipt_id, position, article, name, cents) values (?1, ?2, ?3, ?4, ?5)",
+            params![receipt_id, position as i64, item.article, item.name, item.cents],
+        )?;
+    }
+    Ok(())
+}
+
+pub fn insert_statement(
+    conn: &Connection,
+    account: &str,
+    source: &str,
+    row: &StatementRow,
+) -> Result<()> {
+    conn.execute(
+        "insert into statement (account, source, date, party1, party2, description, cents)
+         values (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            account,
+            source,
+            row.date.to_string(),
+            row.party1,
+            row.party2,
+            row.description,
+            row.cents
+        ],
+    )?;
+    Ok(())
+}
