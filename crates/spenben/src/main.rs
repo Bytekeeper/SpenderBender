@@ -67,6 +67,8 @@ enum Command {
         #[arg(long)]
         reread: bool,
     },
+    /// Summarize spending from the database, with receipt items in place of bank lines
+    Spending(SpendingArgs),
     /// Add a receipt photo to the data folder and the database
     AddReceipt {
         photo: PathBuf,
@@ -81,6 +83,28 @@ enum Command {
         #[command(flatten)]
         dirs: data::Dirs,
     },
+}
+
+#[derive(clap::Args)]
+struct SpendingArgs {
+    #[command(flatten)]
+    dirs: data::Dirs,
+    /// Group mapping file, with [parties] and [items]
+    #[arg(short, long)]
+    groups: Option<PathBuf>,
+    /// Only these accounts (repeatable); cash receipts are in the account "cash"
+    #[arg(short, long)]
+    account: Vec<String>,
+    /// First day, YYYY-MM-DD
+    #[arg(long)]
+    from: Option<NaiveDate>,
+    /// Last day, YYYY-MM-DD
+    #[arg(long)]
+    to: Option<NaiveDate>,
+    #[arg(short = 's', long)]
+    graph: bool,
+    #[arg(short, long)]
+    output: Option<PathBuf>,
 }
 
 #[derive(clap::Args)]
@@ -110,7 +134,14 @@ struct ImportConfig {
 
 #[derive(Debug, Deserialize, Default)]
 struct GroupConfig {
-    parties: BTreeMap<String, String>,
+    /// Groups for bank lines, by party. A table keeps the file order, so the first matching
+    /// line wins.
+    #[serde(default)]
+    parties: toml::Table,
+    /// Groups for receipt items, by item name, also first match wins. Items without a match
+    /// count in their shop's group.
+    #[serde(default)]
+    items: toml::Table,
 }
 
 const CSV_DATE_FORMAT: &str = "%Y-%m-%d";
@@ -285,8 +316,22 @@ struct Aggregate {
     stats_grouped: Vec<(String, Vec<(MonthYear, f64)>)>,
 }
 
+fn matchers(table: &toml::Table) -> Result<Vec<(Regex, String)>> {
+    let mut matchers = Vec::new();
+    for (regex, group) in table {
+        let group = group
+            .as_str()
+            .ok_or_else(|| anyhow!("'{regex}': the group must be a string"))?;
+        let regex = Regex::new(regex).with_context(|| format!("'{regex}'"))?;
+        matchers.push((regex, group.to_string()));
+    }
+    Ok(matchers)
+}
+
 struct Groups {
     group_matchers: Vec<(Regex, String)>,
+    item_matchers: Vec<(Regex, String)>,
+    items_without_group: std::collections::BTreeSet<String>,
     stats_summary: AHashMap<String, f64>,
     stats_monthly: AHashMap<MonthYear, AHashMap<String, f64>>,
     start: NaiveDate,
@@ -295,36 +340,41 @@ struct Groups {
 
 impl Groups {
     fn new(config: GroupConfig) -> Result<Self> {
-        let group_matchers = config
-            .parties
-            .iter()
-            .flat_map(|(regex, group)| Regex::new(regex).map(|regex| (regex, group.clone())))
-            .collect();
         Ok(Self {
+            group_matchers: matchers(&config.parties)?,
+            item_matchers: matchers(&config.items)?,
+            items_without_group: Default::default(),
             stats_summary: AHashMap::new(),
             stats_monthly: AHashMap::new(),
-            group_matchers,
             start: NaiveDate::MAX,
             end: NaiveDate::MIN,
         })
     }
 
-    fn push(&mut self, record: Record<'_>) {
-        let mut hit = true;
-        let key = if record.amount < 0.0 {
+    /// `item` is the name of a receipt item that replaces part of a bank line.
+    fn push(&mut self, record: Record<'_>, item: Option<&str>) {
+        let party = if record.amount < 0.0 {
             record.party2.to_string().to_lowercase()
         } else {
             record.party1.to_string().to_lowercase()
         };
-        let key = self
+        let party_group = self
             .group_matchers
             .iter()
-            .find(|(regex, _)| regex.is_match(&key))
-            .map(|(_, group)| group)
-            .unwrap_or_else(|| {
-                hit = false;
-                &key
-            });
+            .find(|(regex, _)| regex.is_match(&party))
+            .map(|(_, group)| group.clone());
+        let item_group = item.and_then(|name| {
+            let name = name.to_lowercase();
+            self.item_matchers
+                .iter()
+                .find(|(regex, _)| regex.is_match(&name))
+                .map(|(_, group)| group.clone())
+        });
+        if let (Some(name), None) = (item, &item_group) {
+            self.items_without_group.insert(name.to_string());
+        }
+        let hit = item_group.is_some() || party_group.is_some();
+        let key = &item_group.or(party_group).unwrap_or(party);
         *self.stats_summary.entry(key.clone()).or_insert_with(|| {
             if !hit {
                 eprintln!("No group mapping found for '{}'", key);
@@ -382,6 +432,7 @@ impl Groups {
 fn main() -> Result<()> {
     match Command::parse() {
         Command::Report(args) => report(args),
+        Command::Spending(args) => spending(args),
         Command::Rebuild { dirs, reread } => data::rebuild(&dirs, reread),
         Command::AddReceipt { photo, dirs } => {
             let bytes = std::fs::read(&photo)?;
@@ -429,9 +480,61 @@ fn report(args: ReportArgs) -> Result<()> {
         .transpose()?
         .unwrap_or_else(|| GroupConfig::default());
     let mut groups = Groups::new(group_config)?;
-    import(&args.file, &import_config, |it| groups.push(it))?;
-    let result = groups.aggregate()?;
-    if args.graph {
+    import(&args.file, &import_config, |it| groups.push(it, None))?;
+    write_report(groups.aggregate()?, args.graph, args.output)
+}
+
+/// Like `report`, but over the database, with receipt items in place of the bank lines
+/// they explain.
+fn spending(args: SpendingArgs) -> Result<()> {
+    let group_config: GroupConfig = match &args.groups {
+        Some(path) => toml::from_str(&std::fs::read_to_string(path)?)
+            .with_context(|| format!("Parsing {}", path.display()))?,
+        None => GroupConfig::default(),
+    };
+    let mut groups = Groups::new(group_config)?;
+    let conn = data::open_db(&args.dirs)?;
+    let mut stmt =
+        conn.prepare("select date, account, party1, party2, name, cents, receipt_id from spending")?;
+    let mut rows = stmt.query([])?;
+    let mut count = 0;
+    while let Some(row) = rows.next()? {
+        let date: NaiveDate = row.get::<_, String>(0)?.parse()?;
+        let account: String = row.get(1)?;
+        if args.from.is_some_and(|from| date < from)
+            || args.to.is_some_and(|to| date > to)
+            || !(args.account.is_empty() || args.account.contains(&account))
+        {
+            continue;
+        }
+        let (party1, party2, name): (String, String, String) =
+            (row.get(2)?, row.get(3)?, row.get(4)?);
+        let cents: i64 = row.get(5)?;
+        let receipt_id: Option<i64> = row.get(6)?;
+        let record = Record {
+            date,
+            party1: &party1,
+            party2: &party2,
+            description: &name,
+            amount: cents as f64 / 100.0,
+        };
+        groups.push(record, receipt_id.map(|_| name.as_str()));
+        count += 1;
+    }
+    if count == 0 {
+        bail!("No spending in the database for these options; run `spenben rebuild` first?");
+    }
+    if !groups.items_without_group.is_empty() {
+        eprintln!("Receipt items without a group in [items], counted in their shop's group:");
+        for name in &groups.items_without_group {
+            eprintln!("  {name}");
+        }
+    }
+    write_report(groups.aggregate()?, args.graph, args.output)
+}
+
+fn write_report(result: Aggregate, graph: bool, output: Option<PathBuf>) -> Result<()> {
+    if graph {
         let rt = Runtime::new()?;
         let mut rng = oorandom::Rand64::new(std::time::UNIX_EPOCH.elapsed()?.as_nanos());
         let prefix = rng.rand_u64().to_string();
@@ -512,7 +615,7 @@ fn report(args: ReportArgs) -> Result<()> {
             row += 1;
         }
         worksheet.autofit();
-        workbook.save(args.output.unwrap_or("result.xlsx".into()))?;
+        workbook.save(output.unwrap_or("result.xlsx".into()))?;
     }
     Ok(())
 }

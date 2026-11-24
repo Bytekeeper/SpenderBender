@@ -109,3 +109,23 @@ account = "giro"
 date = 2026-11-24
 cents = -2973
 ```
+
+### Spending report
+
+```sh
+spenben spending -g my_groups.toml --from 2026-01-01 -o spending.xlsx
+```
+
+Like `report`, but over all imported accounts and with receipt items in place of the bank
+lines they explain. Items without a match in the `[items]` section of the group file count in
+their shop's group, so food from a supermarket stays "Lebensmittel" without any lines; only
+the other things bought there need one. In both sections, the first matching line wins.
+
+```toml
+[items]
+"pfand" = "Pfand"
+"toilettenpapier|topa|zahnpasta" = "Drogerie"
+```
+
+`spenben spending` lists the items without a group, to help write these lines. With
+`-a <account>`, add `-a cash` to keep the cash receipts.

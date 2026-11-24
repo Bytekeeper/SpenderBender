@@ -3,4 +3,11 @@
 # This matcher group will try to match the party fields and assign it to a group
 [parties]
 # The left side is a regular expression, that when matched will result in the entry to be aggregated into the group on the right side.
+# The first matching line wins, so put more specific lines first.
 "obi |toom bm|hornbach|baufachmarkt" = "Baumarkt"
+
+# This matcher group assigns receipt items to groups by their name (only used by `spenben spending`).
+# Items without a match count in their shop's group, so only non-food from a supermarket needs a line.
+[items]
+"pfand" = "Pfand"
+"toilettenpapier|zahnpasta" = "Drogerie"

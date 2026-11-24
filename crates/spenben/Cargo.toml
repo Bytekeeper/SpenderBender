@@ -8,7 +8,7 @@ csv = "1.1"
 anyhow = { workspace = true, features = ["backtrace"] }
 serde = { workspace = true }
 ahash = "0.8"
-toml = { workspace = true }
+toml = { workspace = true, features = ["preserve_order"] }
 regex = { workspace = true }
 num-format = "0.4"
 ordered-float = "4.1"
