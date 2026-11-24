@@ -67,3 +67,15 @@ spenben serve --listen 10.0.0.1:8080           # the server's WireGuard address
 Both need `Authorization: Bearer <token>`. The server speaks plain HTTP: WireGuard encrypts
 the traffic, the token keeps out other devices in the VPN. Start it after the WireGuard
 interface is up, e.g. with `After=wg-quick@wg0.service` in a systemd unit.
+
+### Android app
+
+`android/` holds the phone app. Opening it starts the camera; after the photo it shows the
+list of receipts and what the server found. Photos wait on the phone until a VPN is up and the
+server answers, also after the app is closed.
+
+```sh
+cd android && ./gradlew installDebug
+```
+
+On first start, enter the server URL (e.g. `http://10.0.0.1:8080`) and the token.
