@@ -8,9 +8,10 @@
 //!   receipts/<sha256>.ocr.txt      OCR text (cache)
 //!   statements/<account>/account.toml   format = "dkb_new"
 //!   statements/<account>/*.csv     bank exports (source)
+//!   links.toml                     corrections for linking receipts to bank lines (source)
 //! ```
 
-use crate::{db, import, ImportConfig};
+use crate::{db, import, link, ImportConfig};
 use anyhow::{bail, Context, Result};
 use chrono::NaiveDate;
 use receipt::{Ocr, Receipt, ShopFormat};
@@ -101,10 +102,41 @@ pub fn rebuild(dirs: &Dirs, reread: bool) -> Result<()> {
         }
     }
 
+    let overrides_file = dirs.data.join("links.toml");
+    let overrides = if overrides_file.exists() {
+        read_toml(&overrides_file)?
+    } else {
+        Default::default()
+    };
+    let links = link::link_all(&tx, &formats, &overrides)?;
+
     tx.commit()?;
     drop(conn);
     std::fs::rename(&tmp, dirs.data.join(DB_FILE))?;
     println!("Receipts: {status_counts:?}, statement lines: {statement_count}");
+    println!(
+        "Receipts linked to bank lines: {} automatically, {} by links.toml",
+        links.automatic, links.manual
+    );
+    println!("Cash withdrawals: {}", links.cash_withdrawals);
+    if links.uncovered_cash_cents != 0 {
+        println!(
+            "Cash receipts no withdrawal paid for: {:.2}",
+            links.uncovered_cash_cents as f64 / 100.0
+        );
+    }
+    if !links.missing.is_empty() {
+        println!("Card receipts without a bank line (fix in links.toml):");
+        for r in &links.missing {
+            let id = &r.photo[..r.photo.len().min(12)];
+            println!(
+                "  {id} {} {} {:.2}",
+                r.date,
+                r.shop,
+                r.total_cents as f64 / 100.0
+            );
+        }
+    }
     Ok(())
 }
 
@@ -358,6 +390,13 @@ mod tests {
             "ALDI SUD\n191682 Pommes Frites 1kg 1,59 A\n202730 River Zero 0,49 B\nBezahlung DKB Visa Debit\nBetrag 2,08 EUR\n23.11.2026 12:50 T-ID 1\n",
         )
         .unwrap();
+        std::fs::write(
+            receipts.join("def.txt"),
+            "ALDI SUD\n191430 Laugenbrezeln 3,00 A\nSumme 3,00\nBar 5,00\nRückgeld 2,00\n22.11.2026 10:00\n",
+        )
+        .unwrap();
+        std::fs::write(receipts.join("def.jpg"), b"not read").unwrap();
+        std::fs::write(data.path().join("links.toml"), "cash_withdrawal = 'SPARKASSE'\n").unwrap();
         let account = data.path().join("statements/giro");
         std::fs::create_dir_all(&account).unwrap();
         std::fs::write(account.join("account.toml"), "format = \"dkb_new\"\n").unwrap();
@@ -366,7 +405,8 @@ mod tests {
         let aldi = "\"24.11.26\";\"24.11.26\";\"Gebucht\";\"Me\";\"ALDI SUED\";\"Einkauf\";\"Ausgang\";\"DE1\";\"-2,08\"\n";
         let rent = "\"01.11.26\";\"01.11.26\";\"Gebucht\";\"Me\";\"Landlord\";\"Miete\";\"Ausgang\";\"DE2\";\"-800,00\"\n";
         std::fs::write(account.join("a.csv"), format!("{header}{rent}{aldi}")).unwrap();
-        std::fs::write(account.join("b.csv"), format!("{header}{aldi}")).unwrap();
+        let atm = "\"21.11.26\";\"21.11.26\";\"Gebucht\";\"ISSUER\";\"SPARKASSE MUSTERSTADT\";\"VISA Debitkartenumsatz\";\"Ausgang\";\"DE3\";\"-50\"\n";
+        std::fs::write(account.join("b.csv"), format!("{header}{aldi}{atm}")).unwrap();
 
         let dirs = Dirs {
             data: data.path().to_path_buf(),
@@ -386,9 +426,22 @@ mod tests {
                 ),
                 1
             );
-            assert_eq!(count(&conn, "select count(*) from item"), 2);
-            assert_eq!(count(&conn, "select count(*) from statement"), 2);
-            assert_eq!(count(&conn, "select sum(cents) from statement"), -80208);
+            assert_eq!(count(&conn, "select count(*) from item"), 3);
+            assert_eq!(count(&conn, "select count(*) from statement"), 3);
+            assert_eq!(count(&conn, "select sum(cents) from statement"), -85208);
+            // The Aldi card payment becomes its two items, the withdrawal becomes the cash
+            // receipt's item and the rest; the total stays the same.
+            assert_eq!(count(&conn, "select count(*) from link"), 1);
+            assert_eq!(count(&conn, "select count(*) from cash_use"), 1);
+            assert_eq!(count(&conn, "select count(*) from spending"), 5);
+            assert_eq!(count(&conn, "select sum(cents) from spending"), -85208);
+            assert_eq!(
+                count(
+                    &conn,
+                    "select cents from spending where name = 'Cash without receipt'"
+                ),
+                -4700
+            );
         }
     }
 }

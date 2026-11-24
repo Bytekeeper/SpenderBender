@@ -1,5 +1,6 @@
 mod data;
 mod db;
+mod link;
 mod server;
 
 use ahash::*;

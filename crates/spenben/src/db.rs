@@ -37,8 +37,56 @@ create table if not exists statement (
     party1 text not null,
     party2 text not null,
     description text not null,
-    cents integer not null
+    cents integer not null,
+    cash integer not null default 0     -- 1 for a cash withdrawal
 );
+create table if not exists link (
+    receipt_id integer primary key references receipt(id) on delete cascade,
+    statement_id integer not null unique references statement(id) on delete cascade,
+    manual integer not null             -- 1 if set in links.toml
+);
+-- How much of a cash withdrawal paid for a cash receipt.
+create table if not exists cash_use (
+    statement_id integer not null references statement(id) on delete cascade,
+    receipt_id integer not null references receipt(id) on delete cascade,
+    cents integer not null,
+    primary key (statement_id, receipt_id)
+);
+-- The bank lines, with receipts in place of the lines they explain, so nothing counts twice:
+-- a card payment with a readable receipt becomes its items, and a cash withdrawal becomes
+-- the cash receipts it paid plus the rest, spent without a receipt or still in the wallet.
+-- Receipts whose items don't add up to the total count with their total instead.
+create view if not exists spending as
+with card_linked as (
+    select l.statement_id, r.id as receipt_id, r.status
+    from link l join receipt r on r.id = l.receipt_id
+)
+select s.date, s.account, s.party1, s.party2, s.description as name, s.cents, null as receipt_id
+from statement s
+where s.cash = 0
+  and not exists (select 1 from card_linked c where c.statement_id = s.id and c.status = 'ok')
+union all
+select s.date, s.account, s.party1, s.party2, i.name, -i.cents, c.receipt_id
+from card_linked c
+join statement s on s.id = c.statement_id
+join item i on i.receipt_id = c.receipt_id
+where c.status = 'ok'
+union all
+select * from (
+    select s.date, s.account, s.party1, s.party2, 'Cash without receipt' as name,
+           s.cents + coalesce(sum(u.cents), 0) as cents, null as receipt_id
+    from statement s left join cash_use u on u.statement_id = s.id
+    where s.cash = 1
+    group by s.id
+) where cents != 0
+union all
+select r.date, 'cash', '', r.shop, i.name, -i.cents, r.id
+from receipt r join item i on i.receipt_id = r.id
+where r.payment = 'cash' and r.status = 'ok'
+union all
+select r.date, 'cash', '', r.shop, r.shop, -r.total_cents, r.id
+from receipt r
+where r.payment = 'cash' and r.status = 'unbalanced';
 ";
 
 pub fn open(path: &Path) -> Result<Connection> {

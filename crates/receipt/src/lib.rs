@@ -34,6 +34,9 @@ pub struct ShopFormat {
     /// Matches anywhere in the text if the receipt was paid in cash.
     #[serde(with = "serde_regex", default)]
     pub cash: Option<Regex>,
+    /// Finds the shop in bank statement lines; without it, the name is searched for, ignoring case.
+    #[serde(with = "serde_regex", default)]
+    pub bank: Option<Regex>,
 }
 
 /// Card payments have a matching bank statement line; cash payments don't.

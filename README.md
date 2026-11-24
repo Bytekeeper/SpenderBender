@@ -79,3 +79,33 @@ cd android && ./gradlew installDebug
 ```
 
 On first start, enter the server URL (e.g. `http://10.0.0.1:8080`) and the token.
+
+### Linking receipts to bank lines
+
+`rebuild` links each card receipt to the bank line with the same amount, booked 0–3 days
+later, that names the shop. If the bank names a shop differently, add a `bank` regex to its
+format in `formats/receipts/`.
+
+Cash receipts are paid from cash withdrawals: each from the oldest withdrawal, at most 60 days
+old, that still has cash left. `data/links.toml` says which bank lines are withdrawals.
+
+The view `spending` has every bank line once, but with receipts in place of the lines they
+explain: a card payment becomes the receipt's items, and a cash withdrawal becomes the items
+of the cash receipts it paid plus a "Cash without receipt" row for the rest.
+
+`rebuild` lists card receipts it could not link. Fix them in `data/links.toml`; a receipt is
+named by the start of its photo file name:
+
+```toml
+# Bank lines that are cash withdrawals, searched in the parties and description.
+cash_withdrawal = '(?i)\b(KSK|VB|Kreissparkasse|Volksbank|Sparkasse|Landesbank)\b.*Debitkartenumsatz'
+
+# Receipts without a bank line, e.g. paid with a card whose statements aren't imported.
+no_link = ["b6bc3f6bb8bd"]
+
+[[link]]
+receipt = "0d7995d5dc1a"
+account = "giro"
+date = 2026-11-24
+cents = -2973
+```
