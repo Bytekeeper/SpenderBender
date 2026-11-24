@@ -1,7 +1,7 @@
 name = "REWE"
 detect = '(?i)\bREWE\b'
-# Name, price, tax class (A/B). OCR often reads "B" as "8".
-item = '^(?P<name>.+?)\s+(?P<price>-?\d+[,.]\d\d-?)\s+[AB8]$'
+# Name, price, tax class (A/B), sometimes a "*" mark. OCR often reads "B" as "8" or drops the space.
+item = '^(?P<name>.+?)\s+(?P<price>-?\d+[,.]\d\d-?)\s*[AB8](\s*\*)?$'
 total = '(?i)^SUMME\D*(?P<price>\d+[,.]\d\d)'
 date = '(?P<date>\d\d\.\d\d\.\d{4})'
 date_format = "%d.%m.%Y"

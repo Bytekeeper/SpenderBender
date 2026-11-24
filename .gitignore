@@ -2,3 +2,7 @@
 my_groups.toml
 report.xlsx
 models/
+/data/
+*.xslx
+*.xlsx
+/db/

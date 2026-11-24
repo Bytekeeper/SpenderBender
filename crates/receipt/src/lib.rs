@@ -233,6 +233,53 @@ Uhrzeit: 10:15:32 Uhr
         assert!(receipt.is_balanced());
     }
 
+    /// OCR output of a real REWE photo: a "*" after the tax class, and a missing space before it.
+    #[test]
+    fn parses_rewe_ocr_text() {
+        let text = "\
+REWE Markt GmbH
+EUR
+HAEHNCHEN 12,01 B
+BIO SCHLAGSAHNE 1.19 B
+BACKMALZ AUS ROG 4.19 B
+JA! COLA O. Z 0,98 A
+2 Stk x 0,49
+PFAND 0, 25 EURO 0,50 A *
+2 Stk X 0.25
+BIO-GLUEHWEIN 4,49 A
+DEUT. GLUEHWEIN 3,99A
+SUMME EUR 27,35
+Geg. VISA EUR 27,35
+20.11.2026 12:20 Bon-Nr.:1234
+";
+        let receipt = parse(text, &load_format("rewe")).unwrap();
+        assert_eq!(receipt.items[4], item(None, "PFAND 0, 25 EURO", 50));
+        assert_eq!(receipt.items[6], item(None, "DEUT. GLUEHWEIN", 399));
+        assert!(receipt.is_balanced());
+    }
+
+    /// Real Aldi OCR lines: a refund lost its minus to the stray-character rule, and "1,69A".
+    #[test]
+    fn parses_aldi_refund_and_glued_tax_class() {
+        let text = "\
+ALDI SUD
+218608 C02 Verkaufszyl 19,55 B
+218609 Soda Star Leerzy -14,00 B
+545518 Bri. Burger Lauge 1,69A
+Betreg 7,24 EUR
+";
+        let receipt = parse(text, &load_format("aldi")).unwrap();
+        assert_eq!(
+            receipt.items[1],
+            item(Some("218609"), "Soda Star Leerzy", -1400)
+        );
+        assert_eq!(
+            receipt.items[2],
+            item(Some("545518"), "Bri. Burger Lauge", 169)
+        );
+        assert!(receipt.is_balanced());
+    }
+
     /// OCR output of a real Lidl photo; the date line is from a second photo of the same receipt.
     #[test]
     fn parses_lidl_ocr_text() {

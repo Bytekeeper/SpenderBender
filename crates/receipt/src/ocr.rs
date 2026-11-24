@@ -81,12 +81,12 @@ impl Ocr {
             return Ok(String::new());
         }
         let straight = straighten_and_crop(img, &boxes, -angle);
-        let regions: Vec<(u32, u32, u32, u32)> = self
-            .detect(&straight)?
+        let (regions, tilts): (Vec<_>, Vec<f32>) = self
+            .detect_in_strips(&straight)?
             .iter()
-            .map(|corners| bounds(corners, straight.width(), straight.height()))
-            .filter(|(x0, y0, x1, y1)| x1 > x0 && y1 > y0)
-            .collect();
+            .map(|(corners, tilt)| (bounds(corners, straight.width(), straight.height()), *tilt))
+            .filter(|((x0, y0, x1, y1), _)| x1 > x0 && y1 > y0)
+            .unzip();
         // Recognition takes most of the time, and the text boxes are independent.
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
         let chunk_size = regions.len().div_ceil(threads).max(1);
@@ -115,18 +115,67 @@ impl Ocr {
         .into_iter()
         .flatten()
         .collect();
+        let middle = straight.width() as f32 / 2.0;
         let words = regions
             .iter()
+            .zip(tilts)
             .zip(texts)
             .filter(|(_, text)| !text.trim().is_empty())
-            .map(|(&(x0, y0, _, y1), text)| Word {
-                y_center: (y0 + y1) as f32 / 2.0,
+            .map(|((&(x0, y0, x1, y1), tilt), text)| Word {
+                // Measured along the strip's own text direction, so the words of a line match.
+                y_center: (y0 + y1) as f32 / 2.0 - tilt.tan() * ((x0 + x1) as f32 / 2.0 - middle),
                 height: (y1 - y0) as f32,
                 x: x0 as f32,
                 text: text.trim().to_string(),
             })
             .collect();
         Ok(join_lines(words))
+    }
+
+    /// Detection sees the image scaled down to DET_SIZE, which merges the lines of a long
+    /// receipt. So a tall image is read in overlapping, roughly square strips. Each box comes
+    /// with its strip's text angle, as a crumpled receipt is tilted differently along its length.
+    fn detect_in_strips(&self, img: &RgbImage) -> Result<Vec<(Corners, f32)>> {
+        let (w, h) = img.dimensions();
+        let strip = w.max(DET_SIZE as u32);
+        if h <= strip * 3 / 2 {
+            let boxes = self.detect(img)?;
+            let tilt = text_angle(&boxes);
+            return Ok(boxes.into_iter().map(|b| (b, tilt)).collect());
+        }
+        // Wider than any text line is tall, so every line lies whole in one strip.
+        let overlap = strip / 4;
+        let mut boxes = Vec::new();
+        let mut top = 0;
+        loop {
+            let height = strip.min(h - top);
+            let last = top + height == h;
+            // Each strip keeps the boxes centered in its part of the overlaps.
+            let keep_from = if top == 0 {
+                0.0
+            } else {
+                (top + overlap / 2) as f32
+            };
+            let keep_to = if last {
+                f32::MAX
+            } else {
+                (top + height - overlap / 2) as f32
+            };
+            let part = imageops::crop_imm(img, 0, top, w, height).to_image();
+            let found = self.detect(&part)?;
+            let tilt = text_angle(&found);
+            for corners in found {
+                let corners = corners.map(|(x, y)| (x, y + top as f32));
+                let center = corners.iter().map(|p| p.1).sum::<f32>() / 4.0;
+                if (keep_from..keep_to).contains(&center) {
+                    boxes.push((corners, tilt));
+                }
+            }
+            if last {
+                return Ok(boxes);
+            }
+            top += strip - overlap;
+        }
     }
 
     /// DB text detection: the model gives a "text here" probability per pixel; each connected
