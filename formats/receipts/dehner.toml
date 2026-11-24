@@ -1,0 +1,11 @@
+name = "Dehner"
+detect = '(?i)\bDehner\b'
+# Optional "count x", name, price, two-digit tax code.
+item = '^(\d+\s*x\s+)?(?P<name>.+?)\s+(?P<price>-?\d+[,.]\d\d-?)\s+\d\d$'
+total = '(?i)^Summe:?\s*(?P<price>\d+[,.]\d\d)'
+# Not yet checked against a real receipt: the photo so far didn't show the bottom.
+date = '(?P<date>\d\d\.\d\d\.\d{4})'
+date_format = "%d.%m.%Y"
+time = '\d\d\.\d\d\.\d{4}\s+(?P<time>\d\d:\d\d)'
+card = '(?im)^(Visa|Mastercard|Maestro|Girocard|EC-Karte|Kreditkarte|Debit)'
+cash = '(?im)^(Bar|Rückgeld)\b'

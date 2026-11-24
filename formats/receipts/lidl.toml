@@ -1,0 +1,12 @@
+name = "LIDL"
+detect = '(?i)\bL[I1]DL\b'
+# Name, optional "price x count", price, tax class (A/B). "Preisvorteil" discounts have no tax class.
+item = '^(?P<name>.+?)(\s+\d+[,.]\d\d\s*x\s*\d+)?\s+(?P<price>-?\d+[,.]\d\d-?)(\s+[AB8])?$'
+# OCR often reads the "l" in "zahlen" as "i".
+total = '(?i)^Zu\s*zah\S*\D*(?P<price>\d+[,.]\d\d)'
+# The line below the TSE data, e.g. "1234 123456/78 24.11.26 12:40".
+date = '(?P<date>\d\d\.\d\d\.\d\d)\b'
+date_format = "%d.%m.%y"
+time = '\d\d\.\d\d\.\d\d\s+(?P<time>\d\d:\d\d)'
+card = '(?im)^(Kreditkarte|Karte|EC-Karte|Girocard|Debit)'
+cash = '(?im)^(Bar|Rückgeld)\b'

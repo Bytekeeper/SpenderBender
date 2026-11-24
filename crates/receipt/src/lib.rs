@@ -233,6 +233,42 @@ Uhrzeit: 10:15:32 Uhr
         assert!(receipt.is_balanced());
     }
 
+    /// OCR output of a real Lidl photo; the date line is from a second photo of the same receipt.
+    #[test]
+    fn parses_lidl_ocr_text() {
+        let text = "\
+LiDL
+12345 Mustcrstadt Beispie1straBe1
+EUR
+Kiwi Gold 0,65 x 3 1,95 A
+Preisvorteil -0,48
+Sahne-Pudding schoko 1,39 A
+Bauer Cheesestrings 2,29 x 2 4,58 A
+Bioland Butter 2,69 A
+HaseInusskerne ganz 3,49 A
+Preisvorteil -0,50
+Mandeln blanchiert 2,99 A
+Preisvorteil -0,50
+WaInüsse gemahlen 2,49 A
+Zu zahien 18,10
+Kreditkarte 18,10
+MWSTX MWST + Netto 二 Brutto
+7% 1.18 16,92 18,10
+Summe 1,18 16,92 18,10
+2026-11-24T11:40:00.0002
+1234 123456/78 24.11.26 12:40
+";
+        let receipt = parse(text, &load_format("lidl")).unwrap();
+        assert_eq!(receipt.shop, "LIDL");
+        assert_eq!(receipt.date, NaiveDate::from_ymd_opt(2026, 11, 24));
+        assert_eq!(receipt.time, NaiveTime::from_hms_opt(12, 40, 0));
+        assert_eq!(receipt.payment, Payment::Card);
+        assert_eq!(receipt.total_cents, Some(1810));
+        assert_eq!(receipt.items[0], item(None, "Kiwi Gold", 195));
+        assert_eq!(receipt.items[1], item(None, "Preisvorteil", -48));
+        assert!(receipt.is_balanced());
+    }
+
     /// OCR output of a real Aldi photo, without the payment terminal details.
     #[test]
     fn parses_aldi_ocr_text() {
