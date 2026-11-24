@@ -563,7 +563,7 @@ fn write_report(result: Aggregate, graph: bool, output: Option<PathBuf>) -> Resu
         worksheet.set_column_format(0, &currency_format)?;
         worksheet.set_column_format(1, &currency_format)?;
 
-        let days = (result.end - result.start).num_days();
+        let days = (result.end - result.start).num_days() + 1;
         let month_factor = 30.0 / days as f64;
         println!(
             "Summary of spending and revenue from {} to {} ({} days)",
