@@ -1,6 +1,6 @@
 //! The SQLite database is a cache: `rebuild` recreates it from the data folder at any time.
 
-use crate::receipts::StoredReceipt;
+use crate::receipts::{Status, StoredReceipt};
 use crate::statements::StatementRow;
 use anyhow::Result;
 use receipt::Payment;
@@ -162,11 +162,7 @@ pub fn put_receipt(conn: &Connection, stored: &StoredReceipt) -> Result<()> {
             return Ok(());
         }
     };
-    let status = if receipt.is_balanced() {
-        "ok"
-    } else {
-        "unbalanced"
-    };
+    let status = Status::of(&stored.parsed).as_str();
     let payment = match receipt.payment {
         Payment::Card => "card",
         Payment::Cash => "cash",

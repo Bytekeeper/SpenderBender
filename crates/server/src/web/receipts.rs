@@ -9,7 +9,7 @@ use axum::extract::{Form, Multipart, Path, State};
 use axum::http::{header, HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
-use spenben_core::receipts::{self, Entry};
+use spenben_core::receipts::{self, Entry, Status};
 
 #[derive(Template)]
 #[template(path = "receipts.html")]
@@ -40,6 +40,7 @@ struct EntryView {
     when: String,
     total: String,
     status: &'static str,
+    pending: bool,
     payment: String,
     bank_line: Option<String>,
     retaken: bool,
@@ -51,11 +52,11 @@ pub struct Correction {
 }
 
 fn view(entry: &Entry) -> EntryView {
-    let status = match entry.status.as_str() {
-        "pending" => "being read",
-        "ok" => "ok",
-        "unbalanced" => "items don't add up",
-        _ => "not readable",
+    let status = match entry.status {
+        Status::Pending => "being read",
+        Status::Ok => "ok",
+        Status::Unbalanced => "items don't add up",
+        Status::Unparsed => "not readable",
     };
     EntryView {
         id: entry.id.clone(),
@@ -70,6 +71,7 @@ fn view(entry: &Entry) -> EntryView {
             .total_cents
             .map_or(String::new(), |c| euro(c as f64 / 100.0)),
         status,
+        pending: entry.status == Status::Pending,
         payment: entry.payment.clone().unwrap_or_default(),
         bank_line: entry.bank_line.clone(),
         retaken: entry.retaken,
@@ -153,11 +155,8 @@ pub async fn correct(
     if !may_change(&server, &headers, &uri) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let done = {
-        let _reading = server.receipt_lock.lock().unwrap();
-        receipts::correct_text(&server.dirs, &id, &form.text)
-    }
-    .map(|()| Some("Saved and read again.".to_string()));
+    let done = receipts::correct_text(&server.dirs, &id, &form.text)
+        .map(|()| Some("Saved and read again.".to_string()));
     render_detail(&server, &id, done)
 }
 

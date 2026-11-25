@@ -213,7 +213,6 @@ mod tests {
             },
             token: TOKEN.into(),
             queue: Mutex::new(mpsc::channel().0),
-            receipt_lock: Mutex::new(()),
             sessions: Mutex::new(HashMap::new()),
         });
         let app = routes().with_state(server);

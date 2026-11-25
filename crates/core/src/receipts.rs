@@ -4,10 +4,13 @@
 use crate::db;
 use crate::store::{self, file_name, list_files, open_db, Dirs};
 use anyhow::{anyhow, bail, Context, Result};
-use receipt::{Ocr, Receipt, ShopFormat};
+use receipt::{Receipt, ShopFormat};
 use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+pub use receipt::Ocr;
 
 pub(crate) const PHOTO_EXTENSIONS: [&str; 3] = ["jpg", "jpeg", "png"];
 
@@ -15,6 +18,51 @@ pub enum ReceiptState {
     /// Stored, but not read yet.
     Pending,
     Read(db::ReceiptSummary),
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Status {
+    /// Stored, but not read yet.
+    Pending,
+    Ok,
+    /// The items don't add up to the total.
+    Unbalanced,
+    /// No shop format could read the text.
+    Unparsed,
+}
+
+impl Status {
+    pub(crate) fn of(parsed: &Result<Receipt>) -> Status {
+        match parsed {
+            Ok(r) if r.is_balanced() => Status::Ok,
+            Ok(_) => Status::Unbalanced,
+            Err(_) => Status::Unparsed,
+        }
+    }
+
+    /// The name in the database.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Status::Pending => "pending",
+            Status::Ok => "ok",
+            Status::Unbalanced => "unbalanced",
+            Status::Unparsed => "unparsed",
+        }
+    }
+}
+
+/// Held while a receipt is read or its text corrected, so a slow reading can't overwrite a
+/// correction made meanwhile.
+static READING: Mutex<()> = Mutex::new(());
+
+fn reading() -> MutexGuard<'static, ()> {
+    // The guarded state is in files and the database, so a panic elsewhere leaves nothing broken.
+    READING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Loads the OCR model, e.g. to fail at server start rather than on the first photo.
+pub fn load_ocr(dirs: &Dirs) -> Result<Ocr> {
+    Ocr::load(&dirs.models)
 }
 
 pub struct StoredReceipt {
@@ -51,6 +99,11 @@ pub fn store_photo(dirs: &Dirs, bytes: &[u8], extension: &str) -> Result<PathBuf
 
 /// Reads a stored photo and puts it into the database, replacing an earlier reading.
 pub fn process_photo(dirs: &Dirs, ocr: &mut Option<Ocr>, path: &Path) -> Result<StoredReceipt> {
+    let _reading = reading();
+    process(dirs, ocr, path)
+}
+
+fn process(dirs: &Dirs, ocr: &mut Option<Ocr>, path: &Path) -> Result<StoredReceipt> {
     let formats = receipt::load_formats(&dirs.formats.join("receipts"))?;
     let stored = read_photo(path, &formats, &dirs.models, ocr, false)?;
     let mut conn = open_db(dirs)?;
@@ -68,10 +121,11 @@ pub fn process_if_new(
     ocr: &mut Option<Ocr>,
     path: &Path,
 ) -> Result<Option<StoredReceipt>> {
+    let _reading = reading();
     if db::receipt_summary(&open_db(dirs)?, &file_name(path))?.is_some() {
         return Ok(None);
     }
-    process_photo(dirs, ocr, path).map(Some)
+    process(dirs, ocr, path).map(Some)
 }
 
 /// The ID the app knows a photo by: its content hash.
@@ -173,8 +227,7 @@ pub(crate) fn read_photo(
 pub struct Entry {
     /// The photo's content hash, which also identifies it in the app.
     pub id: String,
-    /// "pending" while the photo is not read yet; else ok, unbalanced or unparsed.
-    pub status: String,
+    pub status: Status,
     pub shop: Option<String>,
     pub date: Option<String>,
     pub time: Option<String>,
@@ -211,7 +264,18 @@ fn entry(row: &rusqlite::Row) -> rusqlite::Result<Entry> {
     let photo: String = row.get(0)?;
     Ok(Entry {
         id: photo.split('.').next().unwrap_or_default().to_string(),
-        status: row.get(1)?,
+        status: match row.get_ref(1)?.as_str()? {
+            "ok" => Status::Ok,
+            "unbalanced" => Status::Unbalanced,
+            "unparsed" => Status::Unparsed,
+            other => {
+                return Err(rusqlite::Error::InvalidColumnType(
+                    1,
+                    other.into(),
+                    rusqlite::types::Type::Text,
+                ))
+            }
+        },
         shop: row.get(2)?,
         date: row.get(3)?,
         time: row.get(4)?,
@@ -226,7 +290,7 @@ fn entry(row: &rusqlite::Row) -> rusqlite::Result<Entry> {
 fn pending(id: String) -> Entry {
     Entry {
         id,
-        status: "pending".into(),
+        status: Status::Pending,
         shop: None,
         date: None,
         time: None,
@@ -332,8 +396,9 @@ pub fn correct_text(dirs: &Dirs, id: &str, text: &str) -> Result<()> {
     }
     // Browsers send line breaks as CRLF.
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let _reading = reading();
     std::fs::write(path.with_extension("txt"), text)?;
-    process_photo(dirs, &mut None, &path)
+    process(dirs, &mut None, &path)
         .context("Saved the text, but reading the receipt again failed")?;
     Ok(())
 }

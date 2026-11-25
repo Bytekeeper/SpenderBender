@@ -12,7 +12,6 @@ chrono = "0.4"
 form_urlencoded = "1"
 pem = "4"
 rcgen = "0.14"
-receipt = { version = "0.1.0", path = "../receipt" }
 ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 serde = { workspace = true }

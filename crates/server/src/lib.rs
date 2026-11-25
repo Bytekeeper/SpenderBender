@@ -10,12 +10,12 @@ mod web;
 
 use anyhow::{bail, Result};
 use axum::Router;
-use receipt::Ocr;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
+use spenben_core::receipts::{self, Ocr};
+use spenben_core::store;
 use spenben_core::Dirs;
-use spenben_core::{receipts, store};
 use std::collections::HashMap;
 use std::io::Write;
 use std::net::SocketAddr;
@@ -31,9 +31,6 @@ struct Server {
     token: String,
     /// Photos for the background thread that reads them.
     queue: Mutex<mpsc::Sender<PathBuf>>,
-    /// Held while a receipt is read or corrected, so a slow reading can't overwrite a
-    /// correction made meanwhile.
-    receipt_lock: Mutex<()>,
     /// Browser logins: session ID and when it expires.
     sessions: Mutex<HashMap<String, SystemTime>>,
 }
@@ -106,7 +103,7 @@ pub fn serve(dirs: Dirs, listen: SocketAddr) -> Result<()> {
     let token = token()?;
     let cert = certificate(&dirs)?;
     // Fail at start, not on the first photo, if the models are missing.
-    let ocr = Ocr::load(&dirs.models)?;
+    let ocr = receipts::load_ocr(&dirs)?;
     let (queue, jobs) = mpsc::channel();
     for path in receipts::unprocessed_photos(&dirs)? {
         queue.send(path)?;
@@ -116,11 +113,9 @@ pub fn serve(dirs: Dirs, listen: SocketAddr) -> Result<()> {
         dirs,
         token,
         queue: Mutex::new(queue),
-        receipt_lock: Mutex::new(()),
         sessions: Mutex::new(HashMap::new()),
     });
-    let worker = server.clone();
-    std::thread::spawn(move || read_photos(&worker, &worker_dirs, Some(ocr), jobs));
+    std::thread::spawn(move || read_photos(&worker_dirs, Some(ocr), jobs));
     let app: Router = api::routes().merge(web::routes()).with_state(server);
 
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -156,10 +151,9 @@ fn receive_photo(server: &Server, bytes: &[u8], extension: &str) -> Result<PathB
     Ok(path)
 }
 
-fn read_photos(server: &Server, dirs: &Dirs, mut ocr: Option<Ocr>, jobs: mpsc::Receiver<PathBuf>) {
+fn read_photos(dirs: &Dirs, mut ocr: Option<Ocr>, jobs: mpsc::Receiver<PathBuf>) {
     for path in jobs {
         let name = store::file_name(&path);
-        let _reading = server.receipt_lock.lock().unwrap();
         match receipts::process_if_new(dirs, &mut ocr, &path) {
             Ok(None) => {}
             Ok(Some(stored)) => match stored.parsed {

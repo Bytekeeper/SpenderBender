@@ -61,11 +61,7 @@ pub fn rebuild(dirs: &Dirs, reread: bool) -> Result<Rebuilt> {
     db::recreate(&tx)?;
     let mut status_counts = BTreeMap::new();
     for receipt in &stored {
-        let status = match &receipt.parsed {
-            Ok(r) if r.is_balanced() => "ok",
-            Ok(_) => "unbalanced",
-            Err(_) => "unparsed",
-        };
+        let status = receipts::Status::of(&receipt.parsed).as_str();
         *status_counts.entry(status.to_string()).or_default() += 1;
         db::put_receipt(&tx, receipt)?;
     }

@@ -25,7 +25,7 @@
       </tbody>
     </table>
     {% endif %}
-    {% if receipt.status != "being read" %}
+    {% if !receipt.pending %}
     <form class="pure-form pure-form-stacked" method="post" action="/receipt/{{ receipt.id }}/text">
       <label for="text">Text the receipt was read from{% if corrected %} (corrected by hand){% endif %}. Fix misread prices or names, then save.</label>
       <textarea id="text" name="text" rows="20">{{ text }}</textarea>

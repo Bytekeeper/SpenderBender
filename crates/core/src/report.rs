@@ -2,7 +2,7 @@
 //! parties and receipt item names to group names.
 
 use crate::import::{import, ImportConfig, Record};
-use crate::Dirs;
+use crate::{store, Dirs};
 use ahash::AHashMap;
 use anyhow::{anyhow, Context, Result};
 use chrono::{Datelike, NaiveDate};
@@ -306,7 +306,7 @@ pub fn load_groups(path: &Path) -> Result<GroupConfig> {
 }
 
 /// The groups of the data folder, `data/groups.toml`; without it every party is its own group.
-pub fn data_groups(dirs: &Dirs) -> Result<GroupConfig> {
+fn data_groups(dirs: &Dirs) -> Result<GroupConfig> {
     let path = dirs.data.join("groups.toml");
     if path.exists() {
         load_groups(&path)
@@ -315,16 +315,41 @@ pub fn data_groups(dirs: &Dirs) -> Result<GroupConfig> {
     }
 }
 
+/// Spending in the database, grouped by `groups`, or by `data/groups.toml` if `None`.
+/// `None` if nothing matches the filter.
+pub fn spending(
+    dirs: &Dirs,
+    groups: Option<GroupConfig>,
+    filter: &Filter,
+) -> Result<Option<Aggregate>> {
+    let groups = match groups {
+        Some(groups) => groups,
+        None => data_groups(dirs)?,
+    };
+    sum_spending(&store::open_db(dirs)?, groups, filter)
+}
+
+/// The accounts to choose from, and the spending for the filter, from the same state of
+/// the database.
+pub fn accounts_and_spending(
+    dirs: &Dirs,
+    filter: &Filter,
+) -> Result<(Vec<String>, Option<Aggregate>)> {
+    let groups = data_groups(dirs)?;
+    store::read(dirs, |conn| {
+        Ok((accounts(conn)?, sum_spending(conn, groups, filter)?))
+    })
+}
+
 /// Accounts in the database, including "cash" for cash receipts.
-pub fn accounts(conn: &Connection) -> Result<Vec<String>> {
+fn accounts(conn: &Connection) -> Result<Vec<String>> {
     let mut stmt = conn.prepare("select distinct account from spending order by account")?;
     let accounts = stmt.query_map([], |row| row.get(0))?;
     Ok(accounts.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Sums the spending in the database, with receipt items in place of the bank lines they
-/// explain. `None` if nothing matches the filter.
-pub fn spending(
+/// Receipt items count in place of the bank lines they explain.
+fn sum_spending(
     conn: &Connection,
     groups: GroupConfig,
     filter: &Filter,

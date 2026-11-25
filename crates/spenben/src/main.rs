@@ -75,7 +75,7 @@ impl From<DirArgs> for Dirs {
 struct SpendingArgs {
     #[command(flatten)]
     dirs: DirArgs,
-    /// Group mapping file, with [parties] and [items]
+    /// Group mapping file, with [parties] and [items]; default data/groups.toml
     #[arg(short, long)]
     groups: Option<PathBuf>,
     /// Only these accounts (repeatable); cash receipts are in the account "cash"
@@ -114,14 +114,17 @@ fn main() -> Result<()> {
             write_report(result, args.output)
         }
         Command::Spending(args) => {
-            let groups = load_groups(args.groups.as_deref())?;
+            let groups = args
+                .groups
+                .as_deref()
+                .map(report::load_groups)
+                .transpose()?;
             let filter = Filter {
                 from: args.from,
                 to: args.to,
                 accounts: args.account,
             };
-            let conn = store::open_db(&args.dirs.into())?;
-            let Some(result) = report::spending(&conn, groups, &filter)? else {
+            let Some(result) = report::spending(&args.dirs.into(), groups, &filter)? else {
                 bail!(
                     "No spending in the database for these options; run `spenben rebuild` first?"
                 );

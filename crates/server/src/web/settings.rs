@@ -12,7 +12,6 @@ use serde::Deserialize;
 
 use spenben_core::report::{self, Filter};
 use spenben_core::settings::{self, File};
-use spenben_core::store;
 
 #[derive(Template)]
 #[template(path = "settings.html")]
@@ -80,12 +79,7 @@ fn render(
             Some((File::Links, text)) => links = text,
             None => {}
         }
-        let conn = store::open_db(&server.dirs)?;
-        let all = report::spending(
-            &conn,
-            report::data_groups(&server.dirs)?,
-            &Filter::default(),
-        )?;
+        let all = report::spending(&server.dirs, None, &Filter::default())?;
         let (parties, items) = all.map_or_else(Default::default, |a| {
             (a.parties_without_group, a.items_without_group)
         });
