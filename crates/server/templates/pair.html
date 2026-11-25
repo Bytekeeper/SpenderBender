@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Phone · SpenderBender{% endblock %}
+{% block content %}
+<h1>Phone app</h1>
+<p>In the app, tap <b>Scan QR</b> and photograph this code. It holds the server address, the
+token and the certificate pin, so don't show it to others.</p>
+<form class="pure-form" method="get" action="/pair">
+  <label>Address the phone uses <input type="text" name="url" value="{{ url }}" size="40"></label>
+  <button class="pure-button" type="submit">Update code</button>
+</form>
+{% if let Some(error) = error %}<p class="error">{{ error }}</p>{% endif %}
+{% if let Some(code) = code %}<div class="qr">{{ code|safe }}</div>{% endif %}
+<p>The phone must reach this address, e.g. in the same home network. <code>localhost</code> or
+<code>127.0.0.1</code> only work on this computer.</p>
+{% endblock %}

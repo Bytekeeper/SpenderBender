@@ -2,6 +2,7 @@
 //! show what spenben-core computes.
 
 mod accounts;
+mod pair;
 mod receipts;
 mod settings;
 mod spending;
@@ -36,6 +37,7 @@ pub fn routes() -> Router<Shared> {
         )
         .route("/receipt/{id}", get(receipts::detail))
         .route("/settings", get(settings::page))
+        .route("/pair", get(pair::page))
         .route("/settings/{file}", post(settings::save))
         .route("/receipt/{id}/photo", get(receipts::photo))
         .route("/receipt/{id}/text", post(receipts::correct))
@@ -120,14 +122,21 @@ fn may_change(server: &Shared, headers: &HeaderMap, uri: &Uri) -> bool {
             .get(name)
             .and_then(|v: &HeaderValue| v.to_str().ok())
     };
-    // HTTP/2 sends the host as part of the request's address, HTTP/1.1 as a header.
-    let host = header(header::HOST).or(uri.authority().map(|a| a.as_str()));
-    let same_origin = match (header(header::ORIGIN), host) {
+    let same_origin = match (header(header::ORIGIN), host(headers, uri)) {
         (Some(origin), Some(host)) => origin == format!("https://{host}"),
         (Some(_), None) => false,
         (None, _) => true,
     };
     same_origin && logged_in(server, headers)
+}
+
+/// The host and port the browser used to reach the server.
+fn host<'a>(headers: &'a HeaderMap, uri: &'a Uri) -> Option<&'a str> {
+    // HTTP/2 sends the host as part of the request's address, HTTP/1.1 as a header.
+    headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .or(uri.authority().map(|a| a.as_str()))
 }
 
 fn logged_in(server: &Shared, headers: &HeaderMap) -> bool {
@@ -212,6 +221,7 @@ mod tests {
                 models: "unused".into(),
             },
             token: TOKEN.into(),
+            pin: String::new(),
             queue: Mutex::new(mpsc::channel().0),
             sessions: Mutex::new(HashMap::new()),
         });

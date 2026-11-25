@@ -2263,6 +2263,7 @@ dependencies = [
  "chrono",
  "form_urlencoded",
  "pem",
+ "qrcode",
  "rcgen",
  "ring",
  "rustls",

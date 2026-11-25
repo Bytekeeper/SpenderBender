@@ -29,6 +29,8 @@ const MIN_TOKEN_LEN: usize = 32;
 struct Server {
     dirs: Dirs,
     token: String,
+    /// SHA-256 of the server's certificate, which the app checks.
+    pin: String,
     /// Photos for the background thread that reads them.
     queue: Mutex<mpsc::Sender<PathBuf>>,
     /// Browser logins: session ID and when it expires.
@@ -93,10 +95,14 @@ fn certificate(dirs: &Dirs) -> Result<Certificate> {
 
 /// What the app needs to connect, as JSON for a QR code: URL, token and certificate pin.
 pub fn pairing_code(dirs: &Dirs, url: &str) -> Result<String> {
+    pairing_json(url, &token()?, &certificate(dirs)?.pin)
+}
+
+fn pairing_json(url: &str, token: &str, pin: &str) -> Result<String> {
     if !url.starts_with("https://") {
         bail!("The URL must start with https://");
     }
-    Ok(json!({"url": url, "token": token()?, "pin": certificate(dirs)?.pin}).to_string())
+    Ok(json!({"url": url, "token": token, "pin": pin}).to_string())
 }
 
 pub fn serve(dirs: Dirs, listen: SocketAddr) -> Result<()> {
@@ -112,6 +118,7 @@ pub fn serve(dirs: Dirs, listen: SocketAddr) -> Result<()> {
     let server = Arc::new(Server {
         dirs,
         token,
+        pin: cert.pin.clone(),
         queue: Mutex::new(queue),
         sessions: Mutex::new(HashMap::new()),
     });

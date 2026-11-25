@@ -69,11 +69,12 @@ spenben rebuild                 # recreate data/spenben.sqlite from data/
 ```sh
 export SPENBEN_TOKEN=$(openssl rand -hex 32)   # keep it: the app needs the same token
 spenben serve --listen 0.0.0.0:8080
-spenben pair --url https://192.168.1.10:8080   # how the phone reaches the server
 ```
 
-`pair` shows a QR code with the URL, the token and the certificate pin. Scan it in the app
-under Server > Scan QR code.
+To set up the app, log in with the browser and open **Phone**: it shows a QR code with the
+server's address, the token and the certificate pin. Scan it in the app with **Scan QR**.
+Without a browser, `spenben pair --url https://192.168.1.10:8080` shows the same code in the
+terminal.
 
 - `POST /receipts`, body: the photo, `Content-Type: image/jpeg` or `image/png`.
   Answers `202 {"id": ..., "status": "pending"}`, or `200` with the result if the photo is known.
@@ -124,7 +125,7 @@ also after the app is closed.
 cd android && ./gradlew installDebug
 ```
 
-On first start, scan the QR code from `spenben pair`, or enter the URL, token and pin by hand.
+On first start, scan the QR code from the **Phone** page, or enter the URL, token and pin by hand.
 
 ### Linking receipts to bank lines
 
