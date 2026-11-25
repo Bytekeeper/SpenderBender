@@ -3,7 +3,7 @@ pub mod ocr;
 use anyhow::{Context, Result, anyhow};
 use chrono::{NaiveDate, NaiveTime};
 use image::{DynamicImage, ImageDecoder, ImageReader, RgbImage, imageops};
-pub use ocr::Ocr;
+pub use ocr::{Ocr, Reading};
 use regex::Regex;
 use serde::Deserialize;
 use std::path::Path;
@@ -107,17 +107,34 @@ pub fn read_receipt(
     photo: &RgbImage,
     formats: &[ShopFormat],
 ) -> Result<(String, Result<Receipt>)> {
-    let text = ocr.read(photo)?;
-    let first = parse(&text, formats);
+    let reading = ocr.read(photo)?;
+    let first = parse(&reading.text, formats);
     if first.as_ref().is_ok_and(Receipt::is_balanced) {
-        return Ok((text, first));
+        return Ok((reading.text, first));
+    }
+    if let Some((text, receipt)) = add_missing_minus(&reading, formats) {
+        return Ok((text, Ok(receipt)));
     }
     // Straightening can't tell up from down, and phones lying flat often store the wrong rotation.
-    let flipped_text = ocr.read(&imageops::rotate180(photo))?;
-    match parse(&flipped_text, formats) {
-        Ok(flipped) if flipped.is_balanced() || first.is_err() => Ok((flipped_text, Ok(flipped))),
-        _ => Ok((text, first)),
+    let flipped = ocr.read(&imageops::rotate180(photo))?;
+    if let Some((text, receipt)) = add_missing_minus(&flipped, formats) {
+        return Ok((text, Ok(receipt)));
     }
+    match parse(&flipped.text, formats) {
+        Ok(receipt) if receipt.is_balanced() || first.is_err() => Ok((flipped.text, Ok(receipt))),
+        _ => Ok((reading.text, first)),
+    }
+}
+
+/// Faint minus signs of refunds get lost. A word where the model saw a possible minus gets one
+/// only if that alone makes the items add up, and no other such word does the same.
+pub fn add_missing_minus(reading: &Reading, formats: &[ShopFormat]) -> Option<(String, Receipt)> {
+    let mut balanced = reading.maybe_minus.iter().filter_map(|text| {
+        let receipt = parse(text, formats).ok().filter(Receipt::is_balanced)?;
+        Some((text.clone(), receipt))
+    });
+    let found = balanced.next()?;
+    balanced.next().is_none().then_some(found)
 }
 
 pub fn parse(text: &str, formats: &[ShopFormat]) -> Result<Receipt> {
@@ -285,6 +302,28 @@ Geg. VISA EUR 27,35
         assert_eq!(receipt.items[4], item(None, "PFAND 0, 25 EURO", 50));
         assert_eq!(receipt.items[6], item(None, "DEUT. GLUEHWEIN", 399));
         assert!(receipt.is_balanced());
+    }
+
+    #[test]
+    fn adds_minus_only_if_one_candidate_balances() {
+        let formats = load_format("aldi");
+        let receipt = |pfand: &str, milk: &str| {
+            format!("ALDI SUD\n1 Pfand {pfand} B\n2 Milch {milk} A\n3 Brot 3,00 A\nSumme 1,00\n")
+        };
+        let reading = Reading {
+            text: receipt("2,50", "0,50"),
+            maybe_minus: vec![receipt("-2,50", "0,50"), receipt("2,50", "-0,50")],
+        };
+        let (text, fixed) = add_missing_minus(&reading, &formats).unwrap();
+        assert_eq!(text, reading.maybe_minus[0]);
+        assert_eq!(fixed.items[0].cents, -250);
+
+        // Both refunds of the same amount balance the sum, so neither is chosen.
+        let reading = Reading {
+            text: receipt("2,50", "2,50"),
+            maybe_minus: vec![receipt("-2,50", "2,50"), receipt("2,50", "-2,50")],
+        };
+        assert!(add_missing_minus(&reading, &formats).is_none());
     }
 
     /// Real Aldi OCR lines: a refund lost its minus to the stray-character rule, and "1,69A".

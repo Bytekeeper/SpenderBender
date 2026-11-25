@@ -17,6 +17,8 @@ pub const DICT: &str = "ppocrv6_dict.txt";
 
 /// tract can't resolve symbolic sizes in the detection model, so its input is always this square.
 const DET_SIZE: usize = 960;
+/// A faint minus often loses to the blank, but keeps a clearly higher chance than on other words.
+const MINUS_CHANCE: f32 = 0.05;
 const REC_HEIGHT: usize = 48;
 const REC_MIN_WIDTH: usize = 320;
 
@@ -25,6 +27,14 @@ pub struct Ocr {
     rec: Model,
     /// Index 0 is the CTC "blank", the last entry is the space.
     chars: Vec<char>,
+    minus: usize,
+}
+
+pub struct Reading {
+    pub text: String,
+    /// The text again, each time with a minus added in one word where the model saw one
+    /// with some chance but chose something else.
+    pub maybe_minus: Vec<String>,
 }
 
 type Model = Arc<TypedRunnableModel>;
@@ -58,11 +68,20 @@ impl Ocr {
         let mut chars = vec!['\0'];
         chars.extend(dict.lines().map(|line| line.chars().next().unwrap_or(' ')));
         chars.push(' ');
-        Ok(Self { det, rec, chars })
+        let minus = chars
+            .iter()
+            .position(|&c| c == '-')
+            .context("No minus in the dictionary")?;
+        Ok(Self {
+            det,
+            rec,
+            chars,
+            minus,
+        })
     }
 
     /// Returns the text of the image line by line.
-    pub fn read(&self, img: &RgbImage) -> Result<String> {
+    pub fn read(&self, img: &RgbImage) -> Result<Reading> {
         // Straighten the photo first, so text lines are horizontal and plain rectangles fit them.
         // Cropping to the text matters as much: detection sees the image scaled to 960 pixels.
         let mut boxes = self.detect(img)?;
@@ -78,7 +97,10 @@ impl Ocr {
             img
         };
         if boxes.is_empty() {
-            return Ok(String::new());
+            return Ok(Reading {
+                text: String::new(),
+                maybe_minus: Vec::new(),
+            });
         }
         let straight = straighten_and_crop(img, &boxes, -angle);
         let (regions, tilts): (Vec<_>, Vec<f32>) = self
@@ -90,7 +112,7 @@ impl Ocr {
         // Recognition takes most of the time, and the text boxes are independent.
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
         let chunk_size = regions.len().div_ceil(threads).max(1);
-        let texts: Vec<String> = std::thread::scope(|scope| {
+        let texts: Vec<(String, Option<String>)> = std::thread::scope(|scope| {
             let handles: Vec<_> = regions
                 .chunks(chunk_size)
                 .map(|chunk| {
@@ -116,20 +138,31 @@ impl Ocr {
         .flatten()
         .collect();
         let middle = straight.width() as f32 / 2.0;
-        let words = regions
+        let words: Vec<Word> = regions
             .iter()
             .zip(tilts)
             .zip(texts)
-            .filter(|(_, text)| !text.trim().is_empty())
-            .map(|((&(x0, y0, x1, y1), tilt), text)| Word {
+            .filter(|(_, (text, _))| !text.trim().is_empty())
+            .map(|((&(x0, y0, x1, y1), tilt), (text, with_minus))| Word {
                 // Measured along the strip's own text direction, so the words of a line match.
                 y_center: (y0 + y1) as f32 / 2.0 - tilt.tan() * ((x0 + x1) as f32 / 2.0 - middle),
                 height: (y1 - y0) as f32,
                 x: x0 as f32,
                 text: text.trim().to_string(),
+                with_minus: with_minus.map(|t| t.trim().to_string()),
             })
             .collect();
-        Ok(join_lines(words))
+        let maybe_minus = (0..words.len())
+            .filter_map(|i| {
+                let mut changed = words.clone();
+                changed[i].text = changed[i].with_minus.take()?;
+                Some(join_lines(changed))
+            })
+            .collect();
+        Ok(Reading {
+            text: join_lines(words),
+            maybe_minus,
+        })
     }
 
     /// Detection sees the image scaled down to DET_SIZE, which merges the lines of a long
@@ -255,8 +288,9 @@ impl Ocr {
         Ok(boxes)
     }
 
-    /// CRNN recognition with greedy CTC decoding.
-    fn recognize(&self, crop: &RgbImage) -> Result<String> {
+    /// CRNN recognition with greedy CTC decoding. Also returns the text with a minus added
+    /// where the model gave one at least MINUS_CHANCE, if the text has none.
+    fn recognize(&self, crop: &RgbImage) -> Result<(String, Option<String>)> {
         let w =
             ((REC_HEIGHT as f32 * crop.width() as f32 / crop.height() as f32).ceil() as u32).max(1);
         let resized = imageops::resize(crop, w, REC_HEIGHT as u32, FilterType::Triangle);
@@ -272,18 +306,29 @@ impl Ocr {
         let scores = output[0].to_plain_array_view::<f32>()?;
         let mut text = String::new();
         let mut previous = 0;
+        // Chance of the minus and the character count before it.
+        let mut minus = (0.0, 0);
         for step in scores.index_axis(tract_ndarray::Axis(0), 0).outer_iter() {
             let best = step
                 .iter()
                 .enumerate()
                 .max_by(|a, b| a.1.total_cmp(b.1))
                 .map_or(0, |(i, _)| i);
+            if best != self.minus && step[self.minus] > minus.0 {
+                minus = (step[self.minus], text.chars().count());
+            }
             if best != previous && best != 0 {
                 text.push(self.chars.get(best).copied().unwrap_or('?'));
             }
             previous = best;
         }
-        Ok(text)
+        let with_minus = (minus.0 >= MINUS_CHANCE && !text.contains('-')).then(|| {
+            let mut changed: String = text.chars().take(minus.1).collect();
+            changed.push('-');
+            changed.extend(text.chars().skip(minus.1));
+            changed
+        });
+        Ok((text, with_minus))
     }
 }
 
@@ -355,11 +400,13 @@ fn bounds(corners: &Corners, width: u32, height: u32) -> (u32, u32, u32, u32) {
     )
 }
 
+#[derive(Clone)]
 struct Word {
     y_center: f32,
     height: f32,
     x: f32,
     text: String,
+    with_minus: Option<String>,
 }
 
 /// Words whose vertical centers are closer than half a word height belong to the same line.
