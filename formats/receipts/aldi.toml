@@ -3,8 +3,9 @@ name = "ALDI"
 detect = '(?i)\bALD[IT1]\b'
 # Article number, name, price, tax class (A/B). Tolerates common OCR damage: a stray
 # character before the price, "‚" for the comma, and a wrong or missing tax letter.
-# Goods sold by weight and the deposit return have no article number.
-item = '^(?:(?P<article>\d\S*)\s+)?(?P<name>.+?)\s+[^\d\s-]?(?P<price>-?\d+[,.‚]\d\d-?)(\s*\S)?$'
+# Goods sold by weight and the deposit return have no article number. OCR also puts a
+# space or a second dot into the price ("-14. 00", "19,.55"), or doubles the tax letter.
+item = '^(?:(?P<article>\d\S*)\s+)?(?P<name>.+?)\s+[^\d\s-]?(?P<price>-?\d+[,.‚]{1,2} ?\d\d-?)(\s*\S){0,2}$'
 # Card payments print "Betrag" (OCR: "Betreg"); the letter-spaced "S u m m e" often has its price on the next line.
 total = '(?i)^(Betr.g|S\s*u\s*m\s*m\s*e)\D*(?P<price>\d+[,.]\d\d)'
 date = '(?P<date>\d\d\.\d\d\.\d{4})'
