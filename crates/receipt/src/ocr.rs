@@ -102,6 +102,10 @@ impl Ocr {
                 maybe_minus: Vec::new(),
             });
         }
+        // Text around the receipt, e.g. on a keyboard, would widen the crop: the receipt then
+        // gets few pixels, and each strip in detect_in_strips covers too much of its length.
+        let boxes = receipt_column(boxes, -angle);
+        let angle = text_angle(&boxes);
         let straight = straighten_and_crop(img, &boxes, -angle);
         let (regions, tilts): (Vec<_>, Vec<f32>) = self
             .detect_in_strips(&straight)?
@@ -353,6 +357,48 @@ fn text_angle(boxes: &[Corners]) -> f32 {
     sy.atan2(sx) / 2.0
 }
 
+/// The boxes of the receipt: across the text direction, the stretch that many boxes cover.
+/// Other text in the photo, e.g. on a keyboard beside it, covers its place with few boxes.
+fn receipt_column(boxes: Vec<Corners>, angle: f32) -> Vec<Corners> {
+    let (sin, cos) = angle.sin_cos();
+    let spans: Vec<(f32, f32)> = boxes
+        .iter()
+        .map(|b| {
+            b.iter()
+                .map(|&(x, y)| cos * x - sin * y)
+                .fold((f32::MAX, f32::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)))
+        })
+        .collect();
+    let mut edges: Vec<f32> = spans.iter().flat_map(|&(x0, x1)| [x0, x1]).collect();
+    edges.sort_by(f32::total_cmp);
+    // How many boxes cover each stretch between neighboring edges.
+    let counts: Vec<usize> = edges
+        .windows(2)
+        .map(|w| {
+            let middle = (w[0] + w[1]) / 2.0;
+            spans.iter().filter(|&&(x0, x1)| x0 < middle && middle < x1).count()
+        })
+        .collect();
+    let Some((peak, &most)) = counts.iter().enumerate().max_by_key(|&(_, c)| *c) else {
+        return boxes;
+    };
+    let enough = (most / 10).max(3).min(most);
+    let (mut first, mut last) = (peak, peak);
+    while first > 0 && counts[first - 1] >= enough {
+        first -= 1;
+    }
+    while last + 1 < counts.len() && counts[last + 1] >= enough {
+        last += 1;
+    }
+    let (from, to) = (edges[first], edges[last + 1]);
+    boxes
+        .into_iter()
+        .zip(spans)
+        .filter(|(_, (x0, x1))| *x0 < to && *x1 > from)
+        .map(|(b, _)| b)
+        .collect()
+}
+
 /// Rotates around the image center by `angle` and crops to the given text boxes plus a margin.
 fn straighten_and_crop(img: &RgbImage, boxes: &[Corners], angle: f32) -> RgbImage {
     let (cx, cy) = (img.width() as f32 / 2.0, img.height() as f32 / 2.0);
@@ -459,5 +505,22 @@ mod tests {
         assert!((text_angle(&boxes).to_degrees().abs() - 90.0).abs() < 0.5);
         let tilted = [line_box(7.0, 600.0, 40.0), line_box(187.0, 300.0, 40.0)];
         assert!((text_angle(&tilted).to_degrees() - 7.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn receipt_column_drops_text_beside_the_receipt() {
+        let at = |x: f32, y: f32, w: f32| [(x, y), (x + w, y), (x + w, y + 30.0), (x, y + 30.0)];
+        // Short names with prices far right of them, and lines across the receipt.
+        let mut receipt = vec![at(900.0, 0.0, 800.0), at(950.0, 40.0, 700.0)];
+        for line in 0..12 {
+            let y = 200.0 + 40.0 * line as f32;
+            receipt.push(at(900.0, y, 300.0));
+            receipt.push(at(1600.0, y, 100.0));
+        }
+        receipt.push(at(900.0, 800.0, 800.0));
+        // Keyboard labels left of the receipt, some above each other.
+        let mut boxes = receipt.clone();
+        boxes.extend([at(100.0, 300.0, 80.0), at(110.0, 400.0, 60.0), at(250.0, 500.0, 60.0)]);
+        assert_eq!(receipt_column(boxes, 0.0), receipt);
     }
 }
