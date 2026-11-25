@@ -90,16 +90,16 @@ pub fn import(file: &Path, config: &ImportConfig, mut taker: impl FnMut(Record))
                 .0;
             match field.as_str() {
                 "date" => {
-                    date = Some(
-                        NaiveDate::parse_from_str(&value, date_format).with_context(|| {
+                    date = Some(NaiveDate::parse_from_str(&value, date_format).with_context(
+                        || {
                             format!(
                                 "Parsing '{}' at '{:?}' - is the format '{:?}' correct?",
                                 value,
                                 result.position(),
                                 date_format
                             )
-                        })?,
-                    )
+                        },
+                    )?)
                 }
                 "party1" => party1 = Some(value.to_string()),
                 "party2" => party2 = Some(value.to_string()),
@@ -109,15 +109,19 @@ pub fn import(file: &Path, config: &ImportConfig, mut taker: impl FnMut(Record))
                         .unwrap_or_else(|| (&value, "0"));
                     let int = x.0;
                     let fract = x.1.split_once(' ').map(|(r, _)| r).unwrap_or(x.1);
-                    let mut result =
-                        int.parse_formatted::<_, i64>(&number_locale)
-                            .with_context(|| {
-                                format!("Parsing '{}' at {:?}", value, result.position())
-                            })? as f64;
-                    result += fract.parse::<u64>()? as f64
-                        * 10.0_f64.powf(-(fract.len() as f64))
-                        * result.signum();
-                    amount = Some(result)
+                    let whole = int
+                        .parse_formatted::<_, i64>(&number_locale)
+                        .with_context(|| format!("Parsing '{}' at {:?}", value, result.position()))?
+                        .unsigned_abs() as f64;
+                    let fraction =
+                        fract.parse::<u64>()? as f64 * 10.0_f64.powf(-(fract.len() as f64));
+                    // From the text, as "-0" parses to 0, which has no sign.
+                    let sign = if value.trim_start().starts_with('-') {
+                        -1.0
+                    } else {
+                        1.0
+                    };
+                    amount = Some(sign * (whole + fraction))
                 }
                 "description" => description = value.to_string(),
                 "party" => {
@@ -156,4 +160,29 @@ pub fn load_format(path: &Path) -> Result<ImportConfig> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("Reading {}", path.display()))?;
     toml::from_str(&text).with_context(|| format!("Parsing {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// "-0,50" has the whole-number part "-0", which is 0 and loses the sign.
+    #[test]
+    fn keeps_sign_of_amounts_below_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.csv");
+        std::fs::write(
+            &file,
+            "Datum;Name;Betrag\n01.11.2026;Bakery;-0,50\n02.11.2026;Bakery;-1.234,05\n03.11.2026;Refund;0,30\n",
+        )
+        .unwrap();
+        let config: ImportConfig = toml::from_str(
+            "comma_delimiter = false\ndate_format = \"%d.%m.%Y\"\nnumber_locale = \"de\"\n\
+             [map]\nDatum = \"date\"\nName = \"party\"\nBetrag = \"amount\"\n",
+        )
+        .unwrap();
+        let mut amounts = Vec::new();
+        import(&file, &config, |r| amounts.push(r.amount)).unwrap();
+        assert_eq!(amounts, [-0.5, -1234.05, 0.3]);
+    }
 }
