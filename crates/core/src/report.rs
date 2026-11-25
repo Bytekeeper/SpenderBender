@@ -178,10 +178,10 @@ impl Groups {
         let stats_grouped: Vec<_> = stats_summary
             .iter()
             .map(|(g, _)| {
-                let values: Vec<_> = self
-                    .stats_monthly
+                // In the order of stats_monthly, so the values line up with its months.
+                let values: Vec<_> = stats_monthly
                     .iter()
-                    .map(|(m_y, v)| (*m_y, v.get(g).cloned().unwrap_or(0.0)))
+                    .map(|(m_y, _)| (*m_y, self.stats_monthly[m_y].get(g).copied().unwrap_or(0.0)))
                     .collect();
                 (g.clone(), values)
             })
@@ -260,4 +260,33 @@ pub fn statement_file(
     let mut groups = Groups::new(groups)?;
     import(file, format, |record| groups.push(record, None))?;
     groups.aggregate()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The chart pairs these values with the months of stats_monthly by position.
+    #[test]
+    fn group_values_follow_month_order() {
+        let mut groups = Groups::new(GroupConfig::default()).unwrap();
+        for month in [5, 2, 7, 1, 4, 6, 3] {
+            groups.push(
+                Record {
+                    date: NaiveDate::from_ymd_opt(2026, month, 1).unwrap(),
+                    party1: "Me",
+                    party2: "Bakery",
+                    description: "",
+                    amount: -(month as f64),
+                },
+                None,
+            );
+        }
+        let result = groups.aggregate().unwrap();
+        let months: Vec<u32> = result.stats_monthly.iter().map(|(m, _)| m.month).collect();
+        assert_eq!(months, [1, 2, 3, 4, 5, 6, 7]);
+        let (_, values) = &result.stats_grouped[0];
+        let amounts: Vec<f64> = values.iter().map(|(_, a)| *a).collect();
+        assert_eq!(amounts, [-1.0, -2.0, -3.0, -4.0, -5.0, -6.0, -7.0]);
+    }
 }
