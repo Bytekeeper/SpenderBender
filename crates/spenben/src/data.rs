@@ -396,7 +396,18 @@ mod tests {
         )
         .unwrap();
         std::fs::write(receipts.join("def.jpg"), b"not read").unwrap();
-        std::fs::write(data.path().join("links.toml"), "cash_withdrawal = 'SPARKASSE'\n").unwrap();
+        // A misread second photo of the same cash purchase must not count again.
+        std::fs::write(
+            receipts.join("ghi.txt"),
+            "ALDI SUD\n191430 Laugenbrezeln 8,00 A\nSumme 3,00\nBar 5,00\nRückgeld 2,00\n22.11.2026 10:00\n",
+        )
+        .unwrap();
+        std::fs::write(receipts.join("ghi.jpg"), b"not read").unwrap();
+        std::fs::write(
+            data.path().join("links.toml"),
+            "cash_withdrawal = 'SPARKASSE'\n",
+        )
+        .unwrap();
         let account = data.path().join("statements/giro");
         std::fs::create_dir_all(&account).unwrap();
         std::fs::write(account.join("account.toml"), "format = \"dkb_new\"\n").unwrap();
@@ -426,7 +437,11 @@ mod tests {
                 ),
                 1
             );
-            assert_eq!(count(&conn, "select count(*) from item"), 3);
+            assert_eq!(count(&conn, "select count(*) from item"), 4);
+            assert_eq!(
+                count(&conn, "select count(*) from receipt where retaken = 1"),
+                1
+            );
             assert_eq!(count(&conn, "select count(*) from statement"), 3);
             assert_eq!(count(&conn, "select sum(cents) from statement"), -85208);
             // The Aldi card payment becomes its two items, the withdrawal becomes the cash

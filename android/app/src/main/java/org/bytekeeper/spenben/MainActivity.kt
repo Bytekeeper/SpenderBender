@@ -159,7 +159,7 @@ class MainActivity : AppCompatActivity() {
         return when (state.optString("status")) {
             "pending" -> "Uploaded, being read"
             "ok" -> summary
-            "unbalanced" -> "$summary · items don't add up to the total, fix by hand"
+            "unbalanced" -> "$summary · items don't add up to the total: retake the photo flat and well lit"
             else -> "Not readable: ${text("error")}"
         }
     }

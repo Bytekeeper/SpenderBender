@@ -275,7 +275,8 @@ fn find_receipt<'r>(receipts: &'r [ReceiptRow], prefix: &str) -> Option<&'r Rece
 fn load_receipts(conn: &Connection, formats: &[ShopFormat]) -> Result<Vec<ReceiptRow>> {
     let mut stmt = conn.prepare(
         "select id, photo, shop, date, total_cents, payment from receipt
-         where shop is not null and date is not null and total_cents is not null",
+         where shop is not null and date is not null and total_cents is not null
+           and retaken = 0",
     )?;
     let rows = stmt.query_map([], |r| {
         Ok((

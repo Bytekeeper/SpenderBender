@@ -19,7 +19,8 @@ create table if not exists receipt (
     payment text,                       -- card | cash | unknown
     total_cents integer,
     items_cents integer,
-    error text
+    error text,
+    retaken integer not null default 0  -- 1 if another photo of the same purchase is used
 );
 create table if not exists item (
     receipt_id integer not null references receipt(id) on delete cascade,
@@ -82,11 +83,11 @@ select * from (
 union all
 select r.date, 'cash', '', r.shop, i.name, -i.cents, r.id
 from receipt r join item i on i.receipt_id = r.id
-where r.payment = 'cash' and r.status = 'ok'
+where r.payment = 'cash' and r.status = 'ok' and r.retaken = 0
 union all
 select r.date, 'cash', '', r.shop, r.shop, -r.total_cents, r.id
 from receipt r
-where r.payment = 'cash' and r.status = 'unbalanced';
+where r.payment = 'cash' and r.status = 'unbalanced' and r.retaken = 0;
 ";
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -94,6 +95,23 @@ pub fn open(path: &Path) -> Result<Connection> {
     conn.execute_batch("pragma foreign_keys = on;")?;
     conn.execute_batch(SCHEMA)?;
     Ok(conn)
+}
+
+/// A photo that didn't read well gets retaken, so several photos can show one purchase
+/// (same shop, date, time and total). Only one of them counts: a balanced one if there is one.
+fn mark_retakes(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "update receipt set retaken = 0;
+         update receipt set retaken = 1
+         where status != 'unparsed' and exists (
+             select 1 from receipt b
+             where b.id != receipt.id and b.status != 'unparsed'
+               and b.shop = receipt.shop and b.date = receipt.date
+               and b.time is receipt.time and b.total_cents = receipt.total_cents
+               and (b.status = 'ok' and receipt.status = 'unbalanced'
+                    or b.status = receipt.status and b.id > receipt.id));",
+    )?;
+    Ok(())
 }
 
 /// Replaces an earlier reading of the same photo.
@@ -141,7 +159,7 @@ pub fn put_receipt(conn: &Connection, stored: &StoredReceipt) -> Result<()> {
             params![receipt_id, position as i64, item.article, item.name, item.cents],
         )?;
     }
-    Ok(())
+    mark_retakes(conn)
 }
 
 pub fn insert_statement(
