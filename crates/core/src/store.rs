@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! data/
-//!   spenben.sqlite                 the database (cache)
+//!   spenben.sqlite                 the database (cache), with -wal and -shm while in use
 //!   receipts/<sha256>.jpg          photo (source)
 //!   receipts/<sha256>.txt          hand-corrected text (source, wins over OCR)
 //!   receipts/<sha256>.ocr.txt      OCR text (cache)
@@ -39,36 +39,39 @@ pub struct Rebuilt {
     pub links: link::LinkSummary,
 }
 
-/// Recreates the database from the data folder.
+/// Recreates the database from the data folder, in one transaction.
 pub fn rebuild(dirs: &Dirs, reread: bool) -> Result<Rebuilt> {
     std::fs::create_dir_all(&dirs.data)?;
-    let tmp = dirs.data.join(format!("{DB_FILE}.tmp"));
-    if tmp.exists() {
-        std::fs::remove_file(&tmp)?;
-    }
-    let mut conn = db::open(&tmp)?.context("New database has an old version")?;
-    let tx = conn.transaction()?;
-
     let formats = receipt::load_formats(&dirs.formats.join("receipts"))?;
+    // Read the photos first: OCR takes seconds each, and other writers wait for the transaction.
     let mut ocr = None;
-    let mut status_counts = BTreeMap::new();
+    let mut stored = Vec::new();
     for photo in list_files(&dirs.data.join("receipts"), &PHOTO_EXTENSIONS)? {
-        let stored = receipts::read_photo(&photo, &formats, &dirs.models, &mut ocr, reread)?;
-        let status = match &stored.parsed {
+        stored.push(receipts::read_photo(
+            &photo,
+            &formats,
+            &dirs.models,
+            &mut ocr,
+            reread,
+        )?);
+    }
+
+    let mut conn = db::open_any_version(&dirs.data.join(DB_FILE))?;
+    let tx = conn.transaction()?;
+    db::recreate(&tx)?;
+    let mut status_counts = BTreeMap::new();
+    for receipt in &stored {
+        let status = match &receipt.parsed {
             Ok(r) if r.is_balanced() => "ok",
             Ok(_) => "unbalanced",
             Err(_) => "unparsed",
         };
         *status_counts.entry(status.to_string()).or_default() += 1;
-        db::put_receipt(&tx, &stored)?;
+        db::put_receipt(&tx, receipt)?;
     }
-
     let statement_count = statements::import_statements(&tx, dirs)?;
     let links = link_all(&tx, dirs, &formats)?;
-
     tx.commit()?;
-    drop(conn);
-    std::fs::rename(&tmp, dirs.data.join(DB_FILE))?;
     Ok(Rebuilt {
         receipts: status_counts,
         statement_lines: statement_count,
@@ -115,6 +118,14 @@ pub fn open_db(dirs: &Dirs) -> Result<rusqlite::Connection> {
     }
     rebuild(dirs, false)?;
     db::open(&path)?.context("The rebuilt database has an unexpected version")
+}
+
+/// Runs several queries on one snapshot of the database, so a write committed in between
+/// can't mix old and new rows.
+pub fn read<T>(dirs: &Dirs, queries: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    let mut conn = open_db(dirs)?;
+    let tx = conn.transaction()?;
+    queries(&tx)
 }
 
 pub(crate) fn list_files(dir: &Path, extensions: &[&str]) -> Result<Vec<PathBuf>> {
@@ -265,5 +276,40 @@ mod tests {
             .query_row("select count(text) from receipt", [], |r| r.get(0))
             .unwrap();
         assert_eq!(texts, 0);
+    }
+
+    /// Pages read while a rebuild writes; they see the old content until it is committed.
+    #[test]
+    fn reads_during_a_rebuild() {
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join(DB_FILE);
+        let reader = db::open(&path).unwrap().unwrap();
+        reader
+            .execute(
+                "insert into receipt (photo, status, text_source) values ('a', 'ok', 'ocr')",
+                [],
+            )
+            .unwrap();
+        let mut writer = db::open_any_version(&path).unwrap();
+        // A small cache makes the writer put pages into the file early, like a big rebuild.
+        writer.execute_batch("pragma cache_size = 10").unwrap();
+        let tx = writer.transaction().unwrap();
+        db::recreate(&tx).unwrap();
+        for i in 0..2000 {
+            tx.execute(
+                "insert into receipt (photo, status, text_source, text) values (?1, 'ok', 'ocr', ?2)",
+                rusqlite::params![i.to_string(), "x".repeat(200)],
+            )
+            .unwrap();
+        }
+        let count = |conn: &rusqlite::Connection| -> i64 {
+            conn.query_row("select count(*) from receipt", [], |r| r.get(0))
+                .unwrap()
+        };
+        // Without a write-ahead log the writer locks the file by now, and this read fails.
+        reader.busy_timeout(std::time::Duration::ZERO).unwrap();
+        assert_eq!(count(&reader), 1);
+        tx.commit().unwrap();
+        assert_eq!(count(&reader), 2000);
     }
 }

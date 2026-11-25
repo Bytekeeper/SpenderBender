@@ -116,15 +116,20 @@ pub async fn export(
 
 fn spending_page(server: &Shared, query: &str) -> Result<SpendingPage> {
     let (filter, from, to) = parse_filter(query);
-    let conn = store::open_db(&server.dirs)?;
-    let accounts = report::accounts(&conn)?
+    let groups = report::data_groups(&server.dirs)?;
+    let (accounts, result) = store::read(&server.dirs, |conn| {
+        Ok((
+            report::accounts(conn)?,
+            report::spending(conn, groups, &filter)?,
+        ))
+    })?;
+    let accounts = accounts
         .into_iter()
         .map(|a| {
             let selected = filter.accounts.contains(&a);
             (a, selected)
         })
         .collect();
-    let groups = report::data_groups(&server.dirs)?;
     let mut page = SpendingPage {
         query: query.to_string(),
         from,
@@ -143,7 +148,7 @@ fn spending_page(server: &Shared, query: &str) -> Result<SpendingPage> {
         message: None,
         ungrouped: 0,
     };
-    let Some(result) = report::spending(&conn, groups, &filter)? else {
+    let Some(result) = result else {
         page.message = Some("No spending for this selection.".into());
         return Ok(page);
     };

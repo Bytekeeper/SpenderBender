@@ -3,9 +3,9 @@
 
 use crate::db;
 use crate::store::{self, file_name, list_files, open_db, Dirs};
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use receipt::{Ocr, Receipt, ShopFormat};
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
@@ -105,10 +105,13 @@ pub fn find_photo(dirs: &Dirs, hash: &str) -> Option<PathBuf> {
 /// Photos that are stored but not yet in the database, e.g. because the server stopped
 /// before it read them.
 pub fn unprocessed_photos(dirs: &Dirs) -> Result<Vec<PathBuf>> {
-    let conn = open_db(dirs)?;
+    unprocessed(&open_db(dirs)?, dirs)
+}
+
+fn unprocessed(conn: &Connection, dirs: &Dirs) -> Result<Vec<PathBuf>> {
     let mut unprocessed = Vec::new();
     for path in list_files(&dirs.data.join("receipts"), &PHOTO_EXTENSIONS)? {
-        if db::receipt_summary(&conn, &file_name(&path))?.is_none() {
+        if db::receipt_summary(conn, &file_name(&path))?.is_none() {
             unprocessed.push(path);
         }
     }
@@ -237,11 +240,14 @@ fn pending(id: String) -> Entry {
 
 /// Photos not read yet first, then the newest purchases.
 pub fn list(dirs: &Dirs) -> Result<Vec<Entry>> {
-    let mut entries: Vec<Entry> = unprocessed_photos(dirs)?
+    store::read(dirs, |conn| list_in(conn, dirs))
+}
+
+fn list_in(conn: &Connection, dirs: &Dirs) -> Result<Vec<Entry>> {
+    let mut entries: Vec<Entry> = unprocessed(conn, dirs)?
         .iter()
         .map(|p| pending(photo_id(p)))
         .collect();
-    let conn = open_db(dirs)?;
     let mut stmt = conn.prepare(&format!(
         "select {ENTRY_COLUMNS} from receipt r order by r.date desc, r.time desc"
     ))?;
@@ -255,14 +261,17 @@ pub fn detail(dirs: &Dirs, id: &str) -> Result<Option<Detail>> {
     let Some(path) = find_photo(dirs, id) else {
         return Ok(None);
     };
-    let conn = open_db(dirs)?;
+    store::read(dirs, |conn| detail_in(conn, id, &path))
+}
+
+fn detail_in(conn: &Connection, id: &str, path: &Path) -> Result<Option<Detail>> {
     let found = conn
         .query_row(
             &format!(
                 "select {ENTRY_COLUMNS}, r.id, r.text, r.text_source, r.error
                  from receipt r where r.photo = ?1"
             ),
-            [file_name(&path)],
+            [file_name(path)],
             |row| {
                 Ok((
                     entry(row)?,
@@ -324,7 +333,8 @@ pub fn correct_text(dirs: &Dirs, id: &str, text: &str) -> Result<()> {
     // Browsers send line breaks as CRLF.
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     std::fs::write(path.with_extension("txt"), text)?;
-    process_photo(dirs, &mut None, &path)?;
+    process_photo(dirs, &mut None, &path)
+        .context("Saved the text, but reading the receipt again failed")?;
     Ok(())
 }
 

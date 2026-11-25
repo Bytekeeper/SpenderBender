@@ -166,7 +166,10 @@ pub fn add_statement(dirs: &Dirs, account: &str, bytes: &[u8]) -> Result<Stateme
         }
     };
     std::fs::rename(&tmp, &path)?;
-    store::reload_statements(dirs)?;
+    // The file is stored either way; the database is only a cache of the files.
+    store::reload_statements(dirs).context(
+        "Stored the export, but the overview isn't updated until the next export upload or deletion",
+    )?;
     Ok(StatementFile {
         name: file_name(&path),
         lines: rows.len(),
@@ -185,7 +188,9 @@ pub fn delete_statement(dirs: &Dirs, account: &str, file: &str) -> Result<()> {
     .find(|p| file_name(p) == file)
     .ok_or_else(|| anyhow!("No file \"{file}\" in \"{account}\""))?;
     std::fs::remove_file(path)?;
-    store::reload_statements(dirs)?;
+    store::reload_statements(dirs).context(
+        "Deleted the export, but the overview isn't updated until the next export upload or deletion",
+    )?;
     Ok(())
 }
 

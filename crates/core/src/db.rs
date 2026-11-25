@@ -98,15 +98,38 @@ const SCHEMA_VERSION: i64 = 1;
 /// Opens the database, or `None` if it was made for another SCHEMA and must be rebuilt.
 pub fn open(path: &Path) -> Result<Option<Connection>> {
     let fresh = !path.exists();
-    let conn = Connection::open(path)?;
+    let conn = open_any_version(path)?;
     let version: i64 = conn.query_row("pragma user_version", [], |r| r.get(0))?;
-    if !fresh && version != SCHEMA_VERSION {
+    if fresh {
+        recreate(&conn)?;
+    } else if version != SCHEMA_VERSION {
         return Ok(None);
     }
-    conn.execute_batch("pragma foreign_keys = on;")?;
+    Ok(Some(conn))
+}
+
+/// Opens the database without looking at its version, to rebuild it.
+pub fn open_any_version(path: &Path) -> Result<Connection> {
+    let conn = Connection::open(path)?;
+    // With a write-ahead log, pages can be read while another request writes.
+    conn.execute_batch("pragma journal_mode = wal; pragma foreign_keys = on;")?;
+    Ok(conn)
+}
+
+/// Replaces all tables with empty ones of the current SCHEMA. Inside a transaction, readers
+/// keep seeing the old content until the new one is committed.
+pub fn recreate(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "drop view if exists spending;
+         drop table if exists cash_use;
+         drop table if exists link;
+         drop table if exists item;
+         drop table if exists statement;
+         drop table if exists receipt;",
+    )?;
     conn.execute_batch(SCHEMA)?;
     conn.execute_batch(&format!("pragma user_version = {SCHEMA_VERSION};"))?;
-    Ok(Some(conn))
+    Ok(())
 }
 
 /// A photo that didn't read well gets retaken, so several photos can show one purchase

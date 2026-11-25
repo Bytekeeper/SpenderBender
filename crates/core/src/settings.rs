@@ -51,7 +51,9 @@ pub fn save(dirs: &Dirs, file: File, text: &str) -> Result<()> {
     std::fs::write(&tmp, text)?;
     std::fs::rename(&tmp, &path)?;
     if let File::Links = file {
-        store::reload_statements(dirs)?;
+        store::reload_statements(dirs).context(
+            "Saved links.toml, but the overview isn't updated until the next export upload or deletion",
+        )?;
     }
     Ok(())
 }
