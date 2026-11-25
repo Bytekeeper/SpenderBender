@@ -116,12 +116,12 @@ pub fn read_receipt(
     if first.as_ref().is_ok_and(Receipt::is_balanced) {
         return Ok((reading.text, first));
     }
-    if let Some((text, receipt)) = add_missing_minus(&reading, formats) {
+    if let Some((text, receipt)) = balancing_alternative(&reading, formats) {
         return Ok((text, Ok(receipt)));
     }
     // Straightening can't tell up from down, and phones lying flat often store the wrong rotation.
     let flipped = ocr.read(&imageops::rotate180(photo))?;
-    if let Some((text, receipt)) = add_missing_minus(&flipped, formats) {
+    if let Some((text, receipt)) = balancing_alternative(&flipped, formats) {
         return Ok((text, Ok(receipt)));
     }
     match parse(&flipped.text, formats) {
@@ -130,10 +130,14 @@ pub fn read_receipt(
     }
 }
 
-/// Faint minus signs of refunds get lost. A word where the model saw a possible minus gets one
-/// only if that alone makes the items add up, and no other such word does the same.
-pub fn add_missing_minus(reading: &Reading, formats: &[ShopFormat]) -> Option<(String, Receipt)> {
-    let mut balanced = reading.maybe_minus.iter().filter_map(|text| {
+/// OCR loses faint minus signs of refunds and misreads single digits. An alternative reading,
+/// with one such change the model saw some chance for, is taken only if that alone makes the
+/// items add up, and no other alternative does the same.
+pub fn balancing_alternative(
+    reading: &Reading,
+    formats: &[ShopFormat],
+) -> Option<(String, Receipt)> {
+    let mut balanced = reading.alternatives.iter().filter_map(|text| {
         let receipt = parse(text, formats).ok().filter(Receipt::is_balanced)?;
         Some((text.clone(), receipt))
     });
@@ -383,25 +387,25 @@ Geg. VISA EUR 27,35
     }
 
     #[test]
-    fn adds_minus_only_if_one_candidate_balances() {
+    fn takes_an_alternative_only_if_it_alone_balances() {
         let formats = load_format("aldi");
         let receipt = |pfand: &str, milk: &str| {
             format!("ALDI SUD\n1 Pfand {pfand} B\n2 Milch {milk} A\n3 Brot 3,00 A\nSumme 1,00\n")
         };
         let reading = Reading {
             text: receipt("2,50", "0,50"),
-            maybe_minus: vec![receipt("-2,50", "0,50"), receipt("2,50", "-0,50")],
+            alternatives: vec![receipt("-2,50", "0,50"), receipt("2,50", "-0,50")],
         };
-        let (text, fixed) = add_missing_minus(&reading, &formats).unwrap();
-        assert_eq!(text, reading.maybe_minus[0]);
+        let (text, fixed) = balancing_alternative(&reading, &formats).unwrap();
+        assert_eq!(text, reading.alternatives[0]);
         assert_eq!(fixed.items[0].cents, -250);
 
         // Both refunds of the same amount balance the sum, so neither is chosen.
         let reading = Reading {
             text: receipt("2,50", "2,50"),
-            maybe_minus: vec![receipt("-2,50", "2,50"), receipt("2,50", "-2,50")],
+            alternatives: vec![receipt("-2,50", "2,50"), receipt("2,50", "-2,50")],
         };
-        assert!(add_missing_minus(&reading, &formats).is_none());
+        assert!(balancing_alternative(&reading, &formats).is_none());
     }
 
     /// Real Aldi OCR lines: a refund lost its minus to the stray-character rule, and "1,69A".

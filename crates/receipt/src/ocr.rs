@@ -19,6 +19,8 @@ pub const DICT: &str = "ppocrv6_dict.txt";
 const DET_SIZE: usize = 960;
 /// A faint minus often loses to the blank, but keeps a clearly higher chance than on other words.
 const MINUS_CHANCE: f32 = 0.05;
+/// A digit the model gave at least this chance in place of the one it read, e.g. "9" for "3".
+const DIGIT_CHANCE: f32 = 0.05;
 const REC_HEIGHT: usize = 48;
 const REC_MIN_WIDTH: usize = 320;
 
@@ -32,9 +34,9 @@ pub struct Ocr {
 
 pub struct Reading {
     pub text: String,
-    /// The text again, each time with a minus added in one word where the model saw one
-    /// with some chance but chose something else.
-    pub maybe_minus: Vec<String>,
+    /// The text again, each time with one change the model saw some chance for: a minus
+    /// added to a word, or one digit replaced by another.
+    pub alternatives: Vec<String>,
 }
 
 type Model = Arc<TypedRunnableModel>;
@@ -99,7 +101,7 @@ impl Ocr {
         if boxes.is_empty() {
             return Ok(Reading {
                 text: String::new(),
-                maybe_minus: Vec::new(),
+                alternatives: Vec::new(),
             });
         }
         // Text around the receipt, e.g. on a keyboard, would widen the crop: the receipt then
@@ -116,7 +118,7 @@ impl Ocr {
         // Recognition takes most of the time, and the text boxes are independent.
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
         let chunk_size = regions.len().div_ceil(threads).max(1);
-        let texts: Vec<(String, Option<String>)> = std::thread::scope(|scope| {
+        let texts: Vec<(String, Vec<String>)> = std::thread::scope(|scope| {
             let handles: Vec<_> = regions
                 .chunks(chunk_size)
                 .map(|chunk| {
@@ -147,25 +149,26 @@ impl Ocr {
             .zip(tilts)
             .zip(texts)
             .filter(|(_, (text, _))| !text.trim().is_empty())
-            .map(|((&(x0, y0, x1, y1), tilt), (text, with_minus))| Word {
+            .map(|((&(x0, y0, x1, y1), tilt), (text, alternatives))| Word {
                 // Measured along the strip's own text direction, so the words of a line match.
                 y_center: (y0 + y1) as f32 / 2.0 - tilt.tan() * ((x0 + x1) as f32 / 2.0 - middle),
                 height: (y1 - y0) as f32,
                 x: x0 as f32,
                 text: text.trim().to_string(),
-                with_minus: with_minus.map(|t| t.trim().to_string()),
+                alternatives: alternatives.iter().map(|t| t.trim().to_string()).collect(),
             })
             .collect();
-        let maybe_minus = (0..words.len())
-            .filter_map(|i| {
+        let alternatives = (0..words.len())
+            .flat_map(|i| (0..words[i].alternatives.len()).map(move |a| (i, a)))
+            .map(|(i, a)| {
                 let mut changed = words.clone();
-                changed[i].text = changed[i].with_minus.take()?;
-                Some(join_lines(changed))
+                changed[i].text = words[i].alternatives[a].clone();
+                join_lines(changed)
             })
             .collect();
         Ok(Reading {
             text: join_lines(words),
-            maybe_minus,
+            alternatives,
         })
     }
 
@@ -292,9 +295,10 @@ impl Ocr {
         Ok(boxes)
     }
 
-    /// CRNN recognition with greedy CTC decoding. Also returns the text with a minus added
-    /// where the model gave one at least MINUS_CHANCE, if the text has none.
-    fn recognize(&self, crop: &RgbImage) -> Result<(String, Option<String>)> {
+    /// CRNN recognition with greedy CTC decoding. Also returns alternative texts: with a minus
+    /// added where the model gave one at least MINUS_CHANCE, if the text has none, and with
+    /// one digit replaced where the model gave another digit at least DIGIT_CHANCE.
+    fn recognize(&self, crop: &RgbImage) -> Result<(String, Vec<String>)> {
         let w =
             ((REC_HEIGHT as f32 * crop.width() as f32 / crop.height() as f32).ceil() as u32).max(1);
         let resized = imageops::resize(crop, w, REC_HEIGHT as u32, FilterType::Triangle);
@@ -312,6 +316,8 @@ impl Ocr {
         let mut previous = 0;
         // Chance of the minus and the character count before it.
         let mut minus = (0.0, 0);
+        // Per character of the text: the likeliest other digit and its chance.
+        let mut other_digit: Vec<(f32, char)> = Vec::new();
         for step in scores.index_axis(tract_ndarray::Axis(0), 0).outer_iter() {
             let best = step
                 .iter()
@@ -323,16 +329,41 @@ impl Ocr {
             }
             if best != previous && best != 0 {
                 text.push(self.chars.get(best).copied().unwrap_or('?'));
+                other_digit.push((0.0, ' '));
+            }
+            let read = self.chars.get(best).copied().unwrap_or('?');
+            if best != 0 && read.is_ascii_digit() {
+                // A character spans several steps; its alternative is the best over all of them.
+                let alternative = step
+                    .iter()
+                    .enumerate()
+                    .filter(|&(i, _)| i != best)
+                    .filter_map(|(i, &chance)| Some((chance, *self.chars.get(i)?)))
+                    .filter(|(_, c)| c.is_ascii_digit())
+                    .max_by(|a, b| a.0.total_cmp(&b.0));
+                if let (Some(alternative), Some(last)) = (alternative, other_digit.last_mut())
+                    && alternative.0 > last.0
+                {
+                    *last = alternative;
+                }
             }
             previous = best;
         }
-        let with_minus = (minus.0 >= MINUS_CHANCE && !text.contains('-')).then(|| {
+        let mut alternatives = Vec::new();
+        if minus.0 >= MINUS_CHANCE && !text.contains('-') {
             let mut changed: String = text.chars().take(minus.1).collect();
             changed.push('-');
             changed.extend(text.chars().skip(minus.1));
-            changed
-        });
-        Ok((text, with_minus))
+            alternatives.push(changed);
+        }
+        for (position, &(chance, digit)) in other_digit.iter().enumerate() {
+            if chance >= DIGIT_CHANCE {
+                let mut chars: Vec<char> = text.chars().collect();
+                chars[position] = digit;
+                alternatives.push(chars.into_iter().collect());
+            }
+        }
+        Ok((text, alternatives))
     }
 }
 
@@ -455,7 +486,7 @@ struct Word {
     height: f32,
     x: f32,
     text: String,
-    with_minus: Option<String>,
+    alternatives: Vec<String>,
 }
 
 /// Words whose vertical centers are closer than half a word height belong to the same line.
