@@ -28,4 +28,5 @@ kotlin {
 dependencies {
     implementation("androidx.appcompat:appcompat:1.8.0")
     implementation("androidx.work:work-runtime:2.12.0")
+    implementation("com.google.zxing:core:3.5.3")
 }

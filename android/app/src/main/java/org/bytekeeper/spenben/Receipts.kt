@@ -5,9 +5,22 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.net.URL
+import java.security.MessageDigest
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLSocketFactory
+import javax.net.ssl.X509TrustManager
 
-class AuthException : IOException("The server rejects the token. Check the server settings.")
+/** The settings are wrong; trying again won't help until they change. */
+class SettingsException(message: String) : IOException(message)
+
+private class PinMismatch : CertificateException("Not the paired server certificate")
 
 /**
  * Receipts on the phone. `receipts/<name>.jpg` is a photo not yet uploaded; the server's
@@ -51,8 +64,22 @@ object Receipts {
 
     private fun request(ctx: Context, method: String, path: String, photo: File?): JSONObject {
         val settings = Settings(ctx)
-        val conn = URL(settings.url.trimEnd('/') + path).openConnection() as HttpURLConnection
+        val url = URL(settings.url.trimEnd('/') + path)
+        // Without TLS, anyone on the way can read the token and the photos.
+        if (url.protocol == "http" && !InetAddress.getAllByName(url.host).all(::isPrivate)) {
+            throw SettingsException(
+                "http:// is only allowed to a server in the home network or VPN. Use https:// or a private address."
+            )
+        }
+        val conn = url.openConnection() as HttpURLConnection
+        if (conn is HttpsURLConnection && settings.pin.isNotEmpty()) {
+            conn.sslSocketFactory = pinned(settings.pin)
+            // The pin identifies the server, whatever name or address it is reached by.
+            conn.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }
+        }
         try {
+            // A redirect would send the token to a server that wasn't checked.
+            conn.instanceFollowRedirects = false
             conn.requestMethod = method
             conn.connectTimeout = 10_000
             conn.readTimeout = 30_000
@@ -63,15 +90,45 @@ object Receipts {
                 conn.setFixedLengthStreamingMode(photo.length())
                 conn.outputStream.use { out -> photo.inputStream().use { it.copyTo(out) } }
             }
-            when (conn.responseCode) {
+            val code = try {
+                conn.responseCode
+            } catch (e: SSLHandshakeException) {
+                if (generateSequence<Throwable>(e) { it.cause }.none { it is PinMismatch }) throw e
+                throw SettingsException("The server's certificate changed. Scan its QR code again.")
+            }
+            when (code) {
                 in 200..299 -> return JSONObject(conn.inputStream.bufferedReader().readText())
-                401 -> throw AuthException()
-                else -> throw IOException("Server answered ${conn.responseCode}")
+                401 -> throw SettingsException("The server rejects the token. Check the server settings.")
+                else -> throw IOException("Server answered $code")
             }
         } finally {
             conn.disconnect()
         }
     }
+
+    /**
+     * Trusts only the certificate whose SHA-256 is [pin]. Home servers have no domain name,
+     * so no certificate authority can vouch for them; pairing by QR code does instead.
+     */
+    private fun pinned(pin: String): SSLSocketFactory {
+        val trust = object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) =
+                throw CertificateException()
+
+            override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
+                val hash = MessageDigest.getInstance("SHA-256").digest(chain[0].encoded)
+                if (hash.joinToString("") { "%02x".format(it) } != pin) throw PinMismatch()
+            }
+
+            override fun getAcceptedIssuers() = arrayOf<X509Certificate>()
+        }
+        return SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }.socketFactory
+    }
+
+    /** Addresses only reachable in the home network, through a VPN, or on the phone itself. */
+    private fun isPrivate(addr: InetAddress) =
+        addr.isSiteLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress ||
+            (addr is Inet6Address && (addr.address[0].toInt() and 0xfe) == 0xfc)
 }
 
 class Settings(ctx: Context) {
@@ -84,6 +141,11 @@ class Settings(ctx: Context) {
     var token: String
         get() = prefs.getString("token", "")!!
         set(value) = prefs.edit().putString("token", value.trim()).apply()
+
+    /** SHA-256 of the server's own certificate in hex; empty for a certificate from an authority. */
+    var pin: String
+        get() = prefs.getString("pin", "")!!
+        set(value) = prefs.edit().putString("pin", value.trim().lowercase()).apply()
 
     /** Why uploads don't get through, shown on the main screen. */
     var problem: String?

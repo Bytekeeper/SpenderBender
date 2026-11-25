@@ -55,30 +55,40 @@ spenben rebuild                 # recreate data/spenben.sqlite from data/
 ### Server for the phone app
 
 ```sh
-export SPENBEN_TOKEN=$(openssl rand -hex 32)   # the app needs the same token
-spenben serve --listen 10.0.0.1:8080           # the server's WireGuard address
+export SPENBEN_TOKEN=$(openssl rand -hex 32)   # keep it: the app needs the same token
+spenben serve --listen 0.0.0.0:8080
+spenben pair --url https://192.168.1.10:8080   # how the phone reaches the server
 ```
+
+`pair` shows a QR code with the URL, the token and the certificate pin. Scan it in the app
+under Server > Scan QR code.
 
 - `POST /receipts`, body: the photo, `Content-Type: image/jpeg` or `image/png`.
   Answers `202 {"id": ..., "status": "pending"}`, or `200` with the result if the photo is known.
 - `GET /receipts/<id>`: `status` is `pending`, `ok`, `unbalanced` (items don't add up to
   the total) or `unparsed` (see `error`).
 
-Both need `Authorization: Bearer <token>`. The server speaks plain HTTP: WireGuard encrypts
-the traffic, the token keeps out other devices in the VPN. Start it after the WireGuard
-interface is up, e.g. with `After=wg-quick@wg0.service` in a systemd unit.
+Both need `Authorization: Bearer <token>`. The server speaks HTTPS with a certificate it
+creates on first start (`data/server.crt` and `server.key`). No certificate authority signs
+it, as a home server rarely has a domain name; instead the app accepts only the certificate
+whose SHA-256 it got by pairing. Deleting the two files makes a new certificate, and the app
+must be paired again.
+
+Behind your own web server with a normal certificate, leave the pin in the app empty. The app
+refuses plain `http://` to addresses outside private networks (10.x, 172.16–31.x, 192.168.x,
+fc00::/7).
 
 ### Android app
 
 `android/` holds the phone app. Opening it starts the camera; after the photo it shows the
-list of receipts and what the server found. Photos wait on the phone until a VPN is up and the
-server answers, also after the app is closed.
+list of receipts and what the server found. Photos wait on the phone until the server answers,
+also after the app is closed.
 
 ```sh
 cd android && ./gradlew installDebug
 ```
 
-On first start, enter the server URL (e.g. `http://10.0.0.1:8080`) and the token.
+On first start, scan the QR code from `spenben pair`, or enter the URL, token and pin by hand.
 
 ### Linking receipts to bank lines
 

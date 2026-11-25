@@ -39,6 +39,9 @@ class MainActivity : AppCompatActivity() {
     private val camera = registerForActivityResult(ActivityResultContracts.TakePicture()) { taken ->
         photoTaken(taken)
     }
+    private val scanner = registerForActivityResult(ActivityResultContracts.TakePicture()) { taken ->
+        qrTaken(taken)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -114,10 +117,37 @@ class MainActivity : AppCompatActivity() {
         problem.visibility = if (text == null) View.GONE else View.VISIBLE
     }
 
+    private fun qrFile() = File(File(filesDir, "incoming").apply { mkdirs() }, "pairing.jpg")
+
+    private fun scanQr() {
+        scanner.launch(FileProvider.getUriForFile(this, "$packageName.photos", qrFile()))
+    }
+
+    private fun qrTaken(taken: Boolean) {
+        val pairing = if (taken) Pairing.read(qrFile()) else null
+        qrFile().delete()
+        if (pairing == null) {
+            if (taken) {
+                AlertDialog.Builder(this)
+                    .setMessage("No pairing code found. Photograph the whole QR code from `spenben pair`.")
+                    .setPositiveButton("OK", null)
+                    .show()
+            }
+            return
+        }
+        val settings = Settings(this)
+        settings.url = pairing.getString("url")
+        settings.token = pairing.getString("token")
+        settings.pin = pairing.getString("pin")
+        settings.problem = null
+        UploadWorker.start(this)
+        show()
+    }
+
     private fun editSettings() {
         val settings = Settings(this)
         val url = EditText(this).apply {
-            hint = "http://10.0.0.1:8080"
+            hint = "https://192.168.1.10:8080"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             setText(settings.url)
         }
@@ -126,11 +156,17 @@ class MainActivity : AppCompatActivity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             setText(settings.token)
         }
+        val pin = EditText(this).apply {
+            hint = "Certificate pin (empty for a certificate from an authority)"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            setText(settings.pin)
+        }
         val form = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 16, 48, 0)
             addView(url)
             addView(token)
+            addView(pin)
         }
         AlertDialog.Builder(this)
             .setTitle("Server")
@@ -138,9 +174,11 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Save") { _, _ ->
                 settings.url = url.text.toString()
                 settings.token = token.text.toString()
+                settings.pin = pin.text.toString()
                 settings.problem = null
                 UploadWorker.start(this)
             }
+            .setNeutralButton("Scan QR code") { _, _ -> scanQr() }
             .setNegativeButton("Cancel", null)
             .show()
     }

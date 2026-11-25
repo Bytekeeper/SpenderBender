@@ -4,13 +4,20 @@
 //! `POST /receipts` with the photo as body (image/jpeg or image/png) stores it and answers
 //! with its ID. `GET /receipts/<id>` tells whether it is read yet and what was found.
 //! Both need the header `Authorization: Bearer <SPENBEN_TOKEN>`.
+//!
+//! The server speaks HTTPS with its own certificate. Home servers rarely have a domain name,
+//! so no certificate authority can sign it; the app pins the certificate's hash instead.
 
 use crate::data::{self, Dirs};
 use crate::db;
 use anyhow::{bail, Result};
+use qrcode::render::unicode::Dense1x2;
 use receipt::Ocr;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::io::Write;
 use std::net::SocketAddr;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
 use warp::http::StatusCode;
@@ -29,7 +36,14 @@ struct Server {
 
 type Answer = (StatusCode, Value);
 
-pub fn serve(dirs: Dirs, listen: SocketAddr) -> Result<()> {
+struct Certificate {
+    pem: String,
+    key_pem: String,
+    /// SHA-256 of the certificate, in hex.
+    pin: String,
+}
+
+fn token() -> Result<String> {
     let token = std::env::var("SPENBEN_TOKEN").unwrap_or_default();
     if token.len() < MIN_TOKEN_LEN {
         bail!(
@@ -37,6 +51,66 @@ pub fn serve(dirs: Dirs, listen: SocketAddr) -> Result<()> {
              e.g. from `openssl rand -hex 32`"
         );
     }
+    Ok(token)
+}
+
+/// Loads the server's certificate, or creates one in the data folder on first use.
+fn certificate(dirs: &Dirs) -> Result<Certificate> {
+    let cert_path = dirs.data.join("server.crt");
+    let key_path = dirs.data.join("server.key");
+    if !cert_path.exists() {
+        let key = rcgen::KeyPair::generate()?;
+        let mut params = rcgen::CertificateParams::new(vec!["spenben".to_string()])?;
+        // The app checks the pin, not the dates; a new certificate would mean pairing again.
+        params.not_after = rcgen::date_time_ymd(2100, 1, 1);
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "spenben");
+        let cert = params.self_signed(&key)?;
+        std::fs::create_dir_all(&dirs.data)?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&key_path)?
+            .write_all(key.serialize_pem().as_bytes())?;
+        // Written last: an existing certificate means its key is complete.
+        std::fs::write(&cert_path, cert.pem())?;
+    }
+    let pem = std::fs::read_to_string(&cert_path)?;
+    let pin = Sha256::digest(pem::parse(&pem)?.contents())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Ok(Certificate {
+        pem,
+        key_pem: std::fs::read_to_string(&key_path)?,
+        pin,
+    })
+}
+
+/// Prints a QR code for the app with the server's URL, token and certificate pin.
+pub fn pair(dirs: &Dirs, url: &str) -> Result<()> {
+    if !url.starts_with("https://") {
+        bail!("The URL must start with https://");
+    }
+    let code = json!({"url": url, "token": token()?, "pin": certificate(dirs)?.pin});
+    let qr = qrcode::QrCode::new(code.to_string())
+        .map_err(|e| anyhow::anyhow!("QR code: {e}"))?
+        .render::<Dense1x2>()
+        // Inverted, because terminals mostly show light text on dark.
+        .dark_color(Dense1x2::Light)
+        .light_color(Dense1x2::Dark)
+        .build();
+    println!("{qr}");
+    println!("In the app: Server > Scan QR code. The code holds the token, so don't share it.");
+    Ok(())
+}
+
+pub fn serve(dirs: Dirs, listen: SocketAddr) -> Result<()> {
+    let token = token()?;
+    let cert = certificate(&dirs)?;
     // Fail at start, not on the first photo, if the models are missing.
     let ocr = Ocr::load(&dirs.models)?;
     let (queue, jobs) = mpsc::channel();
@@ -66,8 +140,12 @@ pub fn serve(dirs: Dirs, listen: SocketAddr) -> Result<()> {
         .map(move |id: String, auth| respond(status(&server, auth, &id)));
 
     tokio::runtime::Runtime::new()?.block_on(async {
-        let (addr, running) = warp::serve(upload.or(status)).try_bind_ephemeral(listen)?;
-        println!("Listening on {addr}");
+        let (addr, running) = warp::serve(upload.or(status))
+            .tls()
+            .cert(cert.pem)
+            .key(cert.key_pem)
+            .try_bind_with_graceful_shutdown(listen, std::future::pending())?;
+        println!("Listening on https://{addr}, certificate pin {}", cert.pin);
         running.await;
         Ok(())
     })
@@ -163,7 +241,10 @@ fn authorized(server: &Server, auth: Option<String>) -> bool {
 }
 
 fn unauthorized() -> Answer {
-    (StatusCode::UNAUTHORIZED, json!({"error": "Wrong or missing token"}))
+    (
+        StatusCode::UNAUTHORIZED,
+        json!({"error": "Wrong or missing token"}),
+    )
 }
 
 fn respond(answer: Result<Answer>) -> Response {

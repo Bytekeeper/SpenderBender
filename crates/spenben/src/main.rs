@@ -75,11 +75,19 @@ enum Command {
         #[command(flatten)]
         dirs: data::Dirs,
     },
-    /// Receive receipt photos from the phone app. Needs the token in SPENBEN_TOKEN.
+    /// Receive receipt photos from the phone app over HTTPS. Needs the token in SPENBEN_TOKEN.
     Serve {
-        /// Address to listen on. Use the WireGuard address, so only the VPN can reach it.
+        /// Address to listen on
         #[arg(long, default_value = "127.0.0.1:8080")]
         listen: SocketAddr,
+        #[command(flatten)]
+        dirs: data::Dirs,
+    },
+    /// Show a QR code that sets up the phone app. Needs the token in SPENBEN_TOKEN.
+    Pair {
+        /// How the phone reaches the server, e.g. https://192.168.1.10:8080
+        #[arg(long)]
+        url: String,
         #[command(flatten)]
         dirs: data::Dirs,
     },
@@ -456,6 +464,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Serve { listen, dirs } => server::serve(dirs, listen),
+        Command::Pair { url, dirs } => server::pair(&dirs, &url),
     }
 }
 
@@ -494,8 +503,8 @@ fn spending(args: SpendingArgs) -> Result<()> {
     };
     let mut groups = Groups::new(group_config)?;
     let conn = data::open_db(&args.dirs)?;
-    let mut stmt =
-        conn.prepare("select date, account, party1, party2, name, cents, receipt_id from spending")?;
+    let mut stmt = conn
+        .prepare("select date, account, party1, party2, name, cents, receipt_id from spending")?;
     let mut rows = stmt.query([])?;
     let mut count = 0;
     while let Some(row) = rows.next()? {

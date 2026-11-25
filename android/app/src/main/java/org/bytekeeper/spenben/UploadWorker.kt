@@ -1,8 +1,6 @@
 package org.bytekeeper.spenben
 
 import android.content.Context
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
@@ -20,11 +18,6 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
         val ctx = applicationContext
         val settings = Settings(ctx)
         if (!settings.complete) return Result.failure()
-        // The token goes over plain HTTP, which is only safe inside the WireGuard tunnel.
-        if (!vpnIsUp(ctx)) {
-            settings.problem = "Waiting for the VPN"
-            return Result.retry()
-        }
         return try {
             Receipts.list(ctx).filter { it.waiting }.forEach { Receipts.upload(ctx, it) }
             settings.problem = null
@@ -35,7 +28,7 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
                 if (Receipts.list(ctx).none { it.pending }) break
             }
             Result.success()
-        } catch (e: AuthException) {
+        } catch (e: SettingsException) {
             settings.problem = e.message
             Result.failure()
         } catch (e: IOException) {
@@ -52,14 +45,6 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
                 .build()
             // Replacing a running upload is harmless: the server recognizes a photo sent twice.
             WorkManager.getInstance(ctx).enqueueUniqueWork("upload", ExistingWorkPolicy.REPLACE, request)
-        }
-
-        @Suppress("DEPRECATION") // allNetworks is the simple way to see a split-tunnel VPN too.
-        private fun vpnIsUp(ctx: Context): Boolean {
-            val cm = ctx.getSystemService(ConnectivityManager::class.java)
-            return cm.allNetworks.any {
-                cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
-            }
         }
     }
 }
