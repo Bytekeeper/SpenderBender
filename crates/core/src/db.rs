@@ -20,7 +20,8 @@ create table if not exists receipt (
     total_cents integer,
     items_cents integer,
     error text,
-    retaken integer not null default 0  -- 1 if another photo of the same purchase is used
+    retaken integer not null default 0, -- 1 if another photo of the same purchase is used
+    text text not null default ''       -- the text that was parsed
 );
 create table if not exists item (
     receipt_id integer not null references receipt(id) on delete cascade,
@@ -90,11 +91,21 @@ from receipt r
 where r.payment = 'cash' and r.status = 'unbalanced' and r.retaken = 0;
 ";
 
-pub fn open(path: &Path) -> Result<Connection> {
+/// Raise it with every change to SCHEMA; older databases are then rebuilt from the data folder.
+const SCHEMA_VERSION: i64 = 1;
+
+/// Opens the database, or `None` if it was made for another SCHEMA and must be rebuilt.
+pub fn open(path: &Path) -> Result<Option<Connection>> {
+    let fresh = !path.exists();
     let conn = Connection::open(path)?;
+    let version: i64 = conn.query_row("pragma user_version", [], |r| r.get(0))?;
+    if !fresh && version != SCHEMA_VERSION {
+        return Ok(None);
+    }
     conn.execute_batch("pragma foreign_keys = on;")?;
     conn.execute_batch(SCHEMA)?;
-    Ok(conn)
+    conn.execute_batch(&format!("pragma user_version = {SCHEMA_VERSION};"))?;
+    Ok(Some(conn))
 }
 
 /// A photo that didn't read well gets retaken, so several photos can show one purchase
@@ -121,8 +132,8 @@ pub fn put_receipt(conn: &Connection, stored: &StoredReceipt) -> Result<()> {
         Ok(receipt) => receipt,
         Err(e) => {
             conn.execute(
-                "insert into receipt (photo, status, text_source, error) values (?1, 'unparsed', ?2, ?3)",
-                params![stored.photo, stored.text_source, e.to_string()],
+                "insert into receipt (photo, status, text_source, error, text) values (?1, 'unparsed', ?2, ?3, ?4)",
+                params![stored.photo, stored.text_source, e.to_string(), stored.text],
             )?;
             return Ok(());
         }
@@ -138,8 +149,8 @@ pub fn put_receipt(conn: &Connection, stored: &StoredReceipt) -> Result<()> {
         Payment::Unknown => "unknown",
     };
     conn.execute(
-        "insert into receipt (photo, status, text_source, shop, date, time, payment, total_cents, items_cents)
-         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "insert into receipt (photo, status, text_source, shop, date, time, payment, total_cents, items_cents, text)
+         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             stored.photo,
             status,
@@ -150,6 +161,7 @@ pub fn put_receipt(conn: &Connection, stored: &StoredReceipt) -> Result<()> {
             payment,
             receipt.total_cents,
             receipt.items_cents(),
+            stored.text,
         ],
     )?;
     let receipt_id = conn.last_insert_rowid();

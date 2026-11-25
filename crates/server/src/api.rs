@@ -5,7 +5,7 @@
 //! with its ID. `GET /receipts/{id}` tells whether it is read yet and what was found.
 //! Both need the header `Authorization: Bearer <SPENBEN_TOKEN>`.
 
-use crate::{same_secret, Shared};
+use crate::{receive_photo, same_secret, Shared};
 use anyhow::Result;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, State};
@@ -44,14 +44,13 @@ async fn upload(State(server): State<Shared>, headers: HeaderMap, body: Bytes) -
         }
     };
     answer((|| {
-        let path = data::store_photo(&server.dirs, &body, extension)?;
+        let path = receive_photo(&server, &body, extension)?;
         let (state, value) = receipt_status(&server, &path)?;
-        if matches!(state, ReceiptState::Pending) {
-            // A repeated upload of a pending photo queues it twice; the worker skips the second.
-            server.queue.lock().unwrap().send(path)?;
-            return Ok((StatusCode::ACCEPTED, value));
-        }
-        Ok((StatusCode::OK, value))
+        let status = match state {
+            ReceiptState::Pending => StatusCode::ACCEPTED,
+            ReceiptState::Read(_) => StatusCode::OK,
+        };
+        Ok((status, value))
     })())
 }
 

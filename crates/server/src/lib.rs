@@ -30,6 +30,9 @@ struct Server {
     token: String,
     /// Photos for the background thread that reads them.
     queue: Mutex<mpsc::Sender<PathBuf>>,
+    /// Held while a receipt is read or corrected, so a slow reading can't overwrite a
+    /// correction made meanwhile.
+    receipt_lock: Mutex<()>,
     /// Browser logins: session ID and when it expires.
     sessions: Mutex<HashMap<String, SystemTime>>,
 }
@@ -108,13 +111,15 @@ pub fn serve(dirs: Dirs, listen: SocketAddr) -> Result<()> {
         queue.send(path)?;
     }
     let worker_dirs = dirs.clone();
-    std::thread::spawn(move || read_photos(&worker_dirs, Some(ocr), jobs));
     let server = Arc::new(Server {
         dirs,
         token,
         queue: Mutex::new(queue),
+        receipt_lock: Mutex::new(()),
         sessions: Mutex::new(HashMap::new()),
     });
+    let worker = server.clone();
+    std::thread::spawn(move || read_photos(&worker, &worker_dirs, Some(ocr), jobs));
     let app: Router = api::routes().merge(web::routes()).with_state(server);
 
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -140,9 +145,20 @@ pub fn serve(dirs: Dirs, listen: SocketAddr) -> Result<()> {
     })
 }
 
-fn read_photos(dirs: &Dirs, mut ocr: Option<Ocr>, jobs: mpsc::Receiver<PathBuf>) {
+/// Stores a photo and has the background thread read it, unless it was read before.
+fn receive_photo(server: &Server, bytes: &[u8], extension: &str) -> Result<PathBuf> {
+    let path = data::store_photo(&server.dirs, bytes, extension)?;
+    if let data::ReceiptState::Pending = data::receipt_state(&server.dirs, &path)? {
+        // A repeated upload of a pending photo queues it twice; the worker skips the second.
+        server.queue.lock().unwrap().send(path.clone())?;
+    }
+    Ok(path)
+}
+
+fn read_photos(server: &Server, dirs: &Dirs, mut ocr: Option<Ocr>, jobs: mpsc::Receiver<PathBuf>) {
     for path in jobs {
         let name = data::file_name(&path);
+        let _reading = server.receipt_lock.lock().unwrap();
         match data::process_if_new(dirs, &mut ocr, &path) {
             Ok(None) => {}
             Ok(Some(stored)) => match stored.parsed {

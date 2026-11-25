@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}Receipt · SpenderBender{% endblock %}
+{% block content %}
+<p><a href="/receipt-list">← Receipts</a></p>
+<h1>{{ receipt.title }} <small>{{ receipt.when }}</small></h1>
+{% if let Some(message) = message %}<p class="message">{{ message }}</p>{% endif %}
+{% if let Some(error) = error %}<p class="error">{{ error }}</p>{% endif %}
+<p>
+  Status: {{ receipt.status }}{% if receipt.retaken %}, replaced by a retake{% endif %}.
+  {% if !receipt.payment.is_empty() %}Paid: {{ receipt.payment }}.{% endif %}
+  {% if let Some(line) = receipt.bank_line %}Bank line: {{ line }}.{% endif %}
+</p>
+
+<div class="receipt">
+  <a href="/receipt/{{ receipt.id }}/photo"><img src="/receipt/{{ receipt.id }}/photo" alt="Photo of the receipt"></a>
+  <div>
+    {% if !items.is_empty() %}
+    <table class="pure-table pure-table-horizontal">
+      <thead><tr><th>Item</th><th>Price</th></tr></thead>
+      <tbody>
+        {% for (name, price) in items %}<tr><td>{{ name }}</td><td class="amount">{{ price }}</td></tr>{% endfor %}
+        <tr class="sum"><td>Items</td><td class="amount">{{ items_total }}</td></tr>
+        <tr><td>Total on the receipt</td><td class="amount">{{ receipt.total }}</td></tr>
+      </tbody>
+    </table>
+    {% endif %}
+    {% if receipt.status != "being read" %}
+    <form class="pure-form pure-form-stacked" method="post" action="/receipt/{{ receipt.id }}/text">
+      <label for="text">Text the receipt was read from{% if corrected %} (corrected by hand){% endif %}. Fix misread prices or names, then save.</label>
+      <textarea id="text" name="text" rows="20">{{ text }}</textarea>
+      <button class="pure-button pure-button-primary" type="submit">Save and read again</button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

@@ -2,6 +2,7 @@
 //! show what spenben-core computes.
 
 mod accounts;
+mod receipts;
 mod spending;
 
 use crate::{same_secret, Shared};
@@ -18,12 +19,23 @@ use std::time::{Duration, SystemTime};
 const SESSION_COOKIE: &str = "session";
 const SESSION_DAYS: u64 = 30;
 const MAX_UPLOAD_BYTES: usize = 20 * 1024 * 1024;
+/// Several receipt photos in one upload.
+const MAX_PHOTOS_BYTES: usize = 300 * 1024 * 1024;
 
 pub fn routes() -> Router<Shared> {
     Router::new()
         .route("/", get(spending::page))
         .route("/export.xlsx", get(spending::export))
         .route("/accounts", get(accounts::page).post(accounts::create))
+        .route(
+            "/receipt-list",
+            get(receipts::list)
+                .post(receipts::upload)
+                .layer(axum::extract::DefaultBodyLimit::max(MAX_PHOTOS_BYTES)),
+        )
+        .route("/receipt/{id}", get(receipts::detail))
+        .route("/receipt/{id}/photo", get(receipts::photo))
+        .route("/receipt/{id}/text", post(receipts::correct))
         .route(
             "/accounts/{account}/statements",
             post(accounts::upload).layer(axum::extract::DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
@@ -125,6 +137,21 @@ fn logged_in(server: &Shared, headers: &HeaderMap) -> bool {
         .any(|(known, expires)| same_secret(id, known) && *expires > SystemTime::now())
 }
 
+/// German number format, e.g. "1.234,56".
+pub fn euro(amount: f64) -> String {
+    let cents = (amount * 100.0).round() as i64;
+    let digits = (cents.abs() / 100).to_string();
+    let mut whole = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            whole.push('.');
+        }
+        whole.push(digit);
+    }
+    let sign = if cents < 0 { "-" } else { "" };
+    format!("{sign}{whole},{:02}", cents.abs() % 100)
+}
+
 /// Renders a page with headers that keep it from running scripts from elsewhere, inline
 /// scripts included, and from being shown inside other sites' frames.
 fn page(status: StatusCode, template: impl Template) -> Response {
@@ -183,6 +210,7 @@ mod tests {
             },
             token: TOKEN.into(),
             queue: Mutex::new(mpsc::channel().0),
+            receipt_lock: Mutex::new(()),
             sessions: Mutex::new(HashMap::new()),
         });
         let app = routes().with_state(server);

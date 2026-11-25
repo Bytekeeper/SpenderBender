@@ -6,6 +6,7 @@ pub mod db;
 pub mod export;
 pub mod import;
 pub mod link;
+pub mod receipts;
 pub mod report;
 
 pub use data::Dirs;

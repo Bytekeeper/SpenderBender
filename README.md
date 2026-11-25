@@ -99,6 +99,10 @@ fingerprint it shows (SHA-256) with the pin `spenben serve` prints, then accept 
 - **Spending**: spending per month and group as a chart and a table, filtered by dates and
   accounts, also as an Excel download. Groups come from `data/groups.toml` (see "Spending
   report"), read on every page load.
+- **Receipts**: all receipts with their status and bank line; upload photos here too. A
+  receipt's page shows the photo, the items found and the text they were read from. Fixing
+  a misread price or name in that text and saving reads the receipt again; the corrected
+  text is kept as `receipts/<id>.txt` and wins over OCR from then on.
 - **Accounts**: create an account for each bank account with its bank format, then upload
   its CSV exports. Exports may overlap; repeated lines count once. A file the format can't
   read is refused.

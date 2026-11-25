@@ -1,6 +1,6 @@
 //! The start page: spending per month and group, and the same as an Excel download.
 
-use super::logged_in;
+use super::{euro, logged_in};
 use crate::Shared;
 use anyhow::Result;
 use askama::Template;
@@ -176,19 +176,4 @@ fn fill(page: &mut SpendingPage, result: &Aggregate) -> Result<()> {
     // "<" could end the script element early, e.g. in a party named "</script>".
     page.chart = serde_json::to_string(&chart)?.replace('<', "\\u003c");
     Ok(())
-}
-
-/// German number format, e.g. "1.234,56".
-fn euro(amount: f64) -> String {
-    let cents = (amount * 100.0).round() as i64;
-    let digits = (cents.abs() / 100).to_string();
-    let mut whole = String::new();
-    for (i, digit) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            whole.push('.');
-        }
-        whole.push(digit);
-    }
-    let sign = if cents < 0 { "-" } else { "" };
-    format!("{sign}{whole},{:02}", cents.abs() % 100)
 }

@@ -53,6 +53,7 @@ pub struct StoredReceipt {
     pub photo: String,
     /// "manual" if the text comes from a hand-corrected .txt file, else "ocr".
     pub text_source: &'static str,
+    pub text: String,
     pub parsed: Result<Receipt>,
 }
 
@@ -78,7 +79,7 @@ pub fn rebuild(dirs: &Dirs, reread: bool) -> Result<Rebuilt> {
     if tmp.exists() {
         std::fs::remove_file(&tmp)?;
     }
-    let mut conn = db::open(&tmp)?;
+    let mut conn = db::open(&tmp)?.context("New database has an old version")?;
     let tx = conn.transaction()?;
 
     let formats = receipt::load_formats(&dirs.formats.join("receipts"))?;
@@ -386,9 +387,15 @@ pub fn unprocessed_photos(dirs: &Dirs) -> Result<Vec<PathBuf>> {
     Ok(unprocessed)
 }
 
+/// Opens the database, rebuilding it first if it is from an older version of the program.
 pub fn open_db(dirs: &Dirs) -> Result<rusqlite::Connection> {
     std::fs::create_dir_all(&dirs.data)?;
-    db::open(&dirs.data.join(DB_FILE))
+    let path = dirs.data.join(DB_FILE);
+    if let Some(conn) = db::open(&path)? {
+        return Ok(conn);
+    }
+    rebuild(dirs, false)?;
+    db::open(&path)?.context("The rebuilt database has an unexpected version")
 }
 
 fn read_photo(
@@ -407,6 +414,7 @@ fn read_photo(
         return Ok(StoredReceipt {
             photo,
             text_source: "manual",
+            text,
             parsed,
         });
     }
@@ -416,6 +424,7 @@ fn read_photo(
         return Ok(StoredReceipt {
             photo,
             text_source: "ocr",
+            text,
             parsed,
         });
     }
@@ -436,6 +445,7 @@ fn read_photo(
     Ok(StoredReceipt {
         photo,
         text_source: "ocr",
+        text,
         parsed,
     })
 }
@@ -620,7 +630,7 @@ mod tests {
         };
         for _ in 0..2 {
             rebuild(&dirs, false).unwrap();
-            let conn = db::open(&data.path().join(DB_FILE)).unwrap();
+            let conn = open_db(&dirs).unwrap();
             assert_eq!(
                 count(
                     &conn,
@@ -721,5 +731,25 @@ mod tests {
             .query_row("select count(*) from link", [], |r| r.get(0))
             .unwrap();
         assert_eq!(links, 1);
+    }
+
+    /// A database from an older program version lacks columns; it is rebuilt from the files.
+    #[test]
+    fn rebuilds_an_old_database() {
+        let data = tempfile::tempdir().unwrap();
+        let dirs = Dirs {
+            data: data.path().to_path_buf(),
+            formats: PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../formats")),
+            models: PathBuf::from("unused"),
+        };
+        let old = rusqlite::Connection::open(data.path().join(DB_FILE)).unwrap();
+        old.execute_batch("create table receipt (photo text); pragma user_version = 0;")
+            .unwrap();
+        drop(old);
+        let conn = open_db(&dirs).unwrap();
+        let texts: i64 = conn
+            .query_row("select count(text) from receipt", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(texts, 0);
     }
 }
