@@ -1,0 +1,11 @@
+name = "dm"
+detect = '(?i)\bdm-drogerie|\bdm\.de\b'
+# Name, price, tax code (1 = 19 %, 2 = 7 %).
+item = '^(?P<name>.+?)\s+(?P<price>-?\d+,\d\d-?)\s+[12]$'
+# The payment line repeats the total, in case OCR damages the "SUMME" line.
+total = '(?i)^(SUMME|VISA|Mastercard|Girocard|EC|BAR)\D*(?P<price>\d+,\d\d)'
+date = '(?P<date>\d\d\.\d\d\.\d{4})'
+date_format = "%d.%m.%Y"
+time = '\d\d\.\d\d\.\d{4}\s+(?P<time>\d\d:\d\d)'
+card = '(?im)^(VISA|Mastercard|Girocard|EC)\b'
+cash = '(?im)^BAR\b'

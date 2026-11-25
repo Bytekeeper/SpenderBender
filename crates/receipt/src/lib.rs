@@ -233,6 +233,35 @@ Uhrzeit: 10:15:32 Uhr
         assert!(receipt.is_balanced());
     }
 
+    /// OCR output of a real dm photo; the "SUMME" line lost a digit, the payment line has it.
+    #[test]
+    fn parses_dm_ocr_text() {
+        let text = "\
+dm
+dm-drogerie inarkt
+Musterstraße 1
+12345 Musterstadt
+13.06.2026 12:10 D:5F/4 0)0123/4 1234
+dmBio Reiswaffeln Himbeere 8M 0,75 2
+FF 3J KnusperDonut BaKaZi 60g 1,95 2
+D04 A1.Sweatshorts A0 Dino 9,90 1
+12345678
+S2026 SUNDANCE SoBri-Kinder 7,95 1
+Schminktasche creme Ranken mit 4,95 1
+SUMME EUR 25,5
+VISA EUR -25,50
+";
+        let receipt = parse(text, &load_format("dm")).unwrap();
+        assert_eq!(receipt.date, NaiveDate::from_ymd_opt(2026, 6, 13));
+        assert_eq!(receipt.payment, Payment::Card);
+        assert_eq!(receipt.total_cents, Some(2550));
+        assert_eq!(
+            receipt.items[2],
+            item(None, "D04 A1.Sweatshorts A0 Dino", 990)
+        );
+        assert!(receipt.is_balanced());
+    }
+
     /// OCR output of a real REWE photo: a "*" after the tax class, and a missing space before it.
     #[test]
     fn parses_rewe_ocr_text() {
