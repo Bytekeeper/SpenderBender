@@ -44,7 +44,9 @@ pub fn import(file: &Path, config: &ImportConfig, mut taker: impl FnMut(Record))
         .from_path(file)?;
     let records = rdr.into_byte_records();
     let mut records = records.skip(config.skip.unwrap_or(0));
-    let header = records.next().ok_or(anyhow!(""))??;
+    let header = records
+        .next()
+        .ok_or_else(|| anyhow!("The file ends before the column headers"))??;
     let field_matchers: Vec<_> = config
         .map
         .iter()

@@ -96,9 +96,15 @@ Open the server's address in a browser, e.g. `https://192.168.1.10:8080`, and lo
 token. The browser warns once about the certificate, as no authority signed it: compare the
 fingerprint it shows (SHA-256) with the pin `spenben serve` prints, then accept it.
 
-The start page shows spending per month and group as a chart and a table, filtered by dates
-and accounts. Groups come from `data/groups.toml` (see "Spending report"), read on every
-page load. A login lasts 30 days, or until the server restarts.
+- **Spending**: spending per month and group as a chart and a table, filtered by dates and
+  accounts, also as an Excel download. Groups come from `data/groups.toml` (see "Spending
+  report"), read on every page load.
+- **Accounts**: create an account for each bank account with its bank format, then upload
+  its CSV exports. Exports may overlap; repeated lines count once. A file the format can't
+  read is refused.
+
+New receipts and exports are linked to each other right away. A login lasts 30 days, or
+until the server restarts.
 
 ### Android app
 

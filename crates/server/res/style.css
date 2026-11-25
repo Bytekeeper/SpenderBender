@@ -8,3 +8,9 @@ header { display: flex; justify-content: space-between; align-items: center; }
 .heading td { font-weight: bold; padding-top: 1.5em; }
 .error { color: #b00; }
 .note { color: #666; }
+nav { display: flex; align-items: center; padding: 0 16px; border-bottom: 1px solid #ddd; }
+nav form { display: inline; margin-left: 1em; }
+.message { color: #060; }
+.account { margin-bottom: 2em; }
+.account small { color: #666; font-weight: normal; }
+.upload { margin-top: 0.5em; }

@@ -1,10 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Spending · SpenderBender{% endblock %}
 {% block content %}
-<header>
-  <h1>Spending</h1>
-  <form method="post" action="/logout"><button class="pure-button" type="submit">Log out</button></form>
-</header>
+<h1>Spending</h1>
 
 <form class="pure-form filter" method="get" action="/">
   <label>From <input type="date" name="from" value="{{ from }}"></label>
@@ -13,6 +10,7 @@
   <label><input type="checkbox" name="account" value="{{ account }}"{% if *selected %} checked{% endif %}> {{ account }}</label>
   {% endfor %}
   <button class="pure-button" type="submit">Show</button>
+  {% if message.is_none() %}<a class="pure-button" href="/export.xlsx?{{ query }}">Excel</a>{% endif %}
 </form>
 
 {% if let Some(message) = message %}

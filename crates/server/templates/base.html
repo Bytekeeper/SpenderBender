@@ -8,6 +8,16 @@
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
+  {% block nav %}
+  <nav class="pure-menu pure-menu-horizontal">
+    <a class="pure-menu-heading" href="/">SpenderBender</a>
+    <ul class="pure-menu-list">
+      <li class="pure-menu-item"><a class="pure-menu-link" href="/">Spending</a></li>
+      <li class="pure-menu-item"><a class="pure-menu-link" href="/accounts">Accounts</a></li>
+      <li class="pure-menu-item"><form method="post" action="/logout"><button class="pure-button" type="submit">Log out</button></form></li>
+    </ul>
+  </nav>
+  {% endblock %}
   <main>
 {% block content %}{% endblock %}
   </main>

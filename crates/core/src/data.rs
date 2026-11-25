@@ -13,9 +13,10 @@
 
 use crate::import::{import, ImportConfig};
 use crate::{db, link};
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use chrono::NaiveDate;
 use receipt::{Ocr, Receipt, ShopFormat};
+use rusqlite::Connection;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
@@ -94,32 +95,8 @@ pub fn rebuild(dirs: &Dirs, reread: bool) -> Result<Rebuilt> {
         db::put_receipt(&tx, &stored)?;
     }
 
-    let mut statement_count = 0;
-    let statements = dirs.data.join("statements");
-    if statements.exists() {
-        for account_dir in list_dirs(&statements)? {
-            let account = file_name(&account_dir);
-            let config: AccountConfig = read_toml(&account_dir.join("account.toml"))?;
-            let import_config: ImportConfig =
-                read_toml(&dirs.formats.join(format!("{}.toml", config.format)))?;
-            let mut files = Vec::new();
-            for csv in list_files(&account_dir, &["csv"])? {
-                files.push((file_name(&csv), read_statements(&csv, &import_config)?));
-            }
-            for (source, row) in merge_overlapping(&files) {
-                db::insert_statement(&tx, &account, source, row)?;
-                statement_count += 1;
-            }
-        }
-    }
-
-    let overrides_file = dirs.data.join("links.toml");
-    let overrides = if overrides_file.exists() {
-        read_toml(&overrides_file)?
-    } else {
-        Default::default()
-    };
-    let links = link::link_all(&tx, &formats, &overrides)?;
+    let statement_count = import_statements(&tx, dirs)?;
+    let links = link_all(&tx, dirs, &formats)?;
 
     tx.commit()?;
     drop(conn);
@@ -129,6 +106,195 @@ pub fn rebuild(dirs: &Dirs, reread: bool) -> Result<Rebuilt> {
         statement_lines: statement_count,
         links,
     })
+}
+
+/// Reads the bank statements into the database, merging overlapping exports of an account.
+fn import_statements(conn: &Connection, dirs: &Dirs) -> Result<usize> {
+    let mut count = 0;
+    for account in accounts(dirs)? {
+        let format = load_bank_format(dirs, &account.format)?;
+        let mut files = Vec::new();
+        for csv in list_files(&account_dir(dirs, &account.name), &["csv"])? {
+            files.push((file_name(&csv), read_statements(&csv, &format)?));
+        }
+        for (source, row) in merge_overlapping(&files) {
+            db::insert_statement(conn, &account.name, source, row)?;
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+/// Links receipts to bank lines from scratch; with `links.toml` corrections if there are any.
+fn link_all(conn: &Connection, dirs: &Dirs, formats: &[ShopFormat]) -> Result<link::LinkSummary> {
+    let overrides_file = dirs.data.join("links.toml");
+    let overrides = if overrides_file.exists() {
+        read_toml(&overrides_file)?
+    } else {
+        Default::default()
+    };
+    conn.execute_batch("delete from link; delete from cash_use; update statement set cash = 0;")?;
+    link::link_all(conn, formats, &overrides)
+}
+
+/// Reads the bank statements again and links the receipts anew. Unlike `rebuild`, it keeps
+/// the receipts, whose photos may take seconds each to read.
+pub fn reload_statements(dirs: &Dirs) -> Result<link::LinkSummary> {
+    let formats = receipt::load_formats(&dirs.formats.join("receipts"))?;
+    let mut conn = open_db(dirs)?;
+    let tx = conn.transaction()?;
+    // Deleting the lines also deletes their links.
+    tx.execute("delete from statement", [])?;
+    import_statements(&tx, dirs)?;
+    let links = link_all(&tx, dirs, &formats)?;
+    tx.commit()?;
+    Ok(links)
+}
+
+pub struct Account {
+    pub name: String,
+    /// Name of a bank format file in the formats folder, without `.toml`.
+    pub format: String,
+}
+
+/// A bank export stored for an account.
+pub struct StatementFile {
+    pub name: String,
+    pub lines: usize,
+    pub first: Option<NaiveDate>,
+    pub last: Option<NaiveDate>,
+}
+
+pub fn accounts(dirs: &Dirs) -> Result<Vec<Account>> {
+    let statements = dirs.data.join("statements");
+    if !statements.exists() {
+        return Ok(Vec::new());
+    }
+    let mut accounts = Vec::new();
+    for dir in list_dirs(&statements)? {
+        let config: AccountConfig = read_toml(&dir.join("account.toml"))?;
+        accounts.push(Account {
+            name: file_name(&dir),
+            format: config.format,
+        });
+    }
+    Ok(accounts)
+}
+
+/// Names of the bank format files, e.g. "dkb_new".
+pub fn bank_formats(dirs: &Dirs) -> Result<Vec<String>> {
+    Ok(list_files(&dirs.formats, &["toml"])?
+        .iter()
+        .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+        .collect())
+}
+
+fn load_bank_format(dirs: &Dirs, format: &str) -> Result<ImportConfig> {
+    read_toml(&dirs.formats.join(format!("{format}.toml")))
+}
+
+fn account_dir(dirs: &Dirs, account: &str) -> PathBuf {
+    dirs.data.join("statements").join(account)
+}
+
+/// The name becomes a folder name and appears in reports, so only simple names are allowed.
+pub fn create_account(dirs: &Dirs, name: &str, format: &str) -> Result<()> {
+    let valid = !name.is_empty()
+        && name.len() <= 40
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_');
+    if !valid {
+        bail!("Use up to 40 lowercase letters, digits, - and _ for the account name");
+    }
+    // Cash receipts appear in reports as the account "cash".
+    if name == "cash" {
+        bail!("\"cash\" is reserved for cash receipts");
+    }
+    if !bank_formats(dirs)?.iter().any(|f| f == format) {
+        bail!("Unknown bank format \"{format}\"");
+    }
+    let dir = account_dir(dirs, name);
+    if dir.exists() {
+        bail!("The account \"{name}\" exists already");
+    }
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join("account.toml"), format!("format = \"{format}\"\n"))?;
+    Ok(())
+}
+
+fn find_account(dirs: &Dirs, name: &str) -> Result<Account> {
+    accounts(dirs)?
+        .into_iter()
+        .find(|a| a.name == name)
+        .ok_or_else(|| anyhow!("No account \"{name}\""))
+}
+
+pub fn statement_files(dirs: &Dirs, account: &str) -> Result<Vec<StatementFile>> {
+    let format = load_bank_format(dirs, &find_account(dirs, account)?.format)?;
+    let mut files = Vec::new();
+    for path in list_files(&account_dir(dirs, account), &["csv"])? {
+        let rows = read_statements(&path, &format)?;
+        files.push(StatementFile {
+            name: file_name(&path),
+            lines: rows.len(),
+            first: rows.iter().map(|r| r.date).min(),
+            last: rows.iter().map(|r| r.date).max(),
+        });
+    }
+    Ok(files)
+}
+
+/// Stores a bank export under its content hash, if the account's format can read it, and
+/// updates the database. Overlapping exports are fine: repeated lines count once.
+pub fn add_statement(dirs: &Dirs, account: &str, bytes: &[u8]) -> Result<StatementFile> {
+    let format_name = find_account(dirs, account)?.format;
+    let format = load_bank_format(dirs, &format_name)?;
+    let hash: String = Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let path = account_dir(dirs, account).join(format!("{hash}.csv"));
+    // Read a temporary copy first, so a file the format can't read is never stored.
+    let tmp = path.with_extension("part");
+    std::fs::write(&tmp, bytes)?;
+    let rows = match read_statements(&tmp, &format) {
+        Ok(rows) if !rows.is_empty() => rows,
+        Ok(_) => {
+            std::fs::remove_file(&tmp)?;
+            bail!("The file has no bank lines");
+        }
+        Err(e) => {
+            std::fs::remove_file(&tmp)?;
+            // Without the context, which names the temporary file on the server.
+            bail!(
+                "The bank format \"{format_name}\" can't read this file: {}",
+                e.root_cause()
+            );
+        }
+    };
+    std::fs::rename(&tmp, &path)?;
+    reload_statements(dirs)?;
+    Ok(StatementFile {
+        name: file_name(&path),
+        lines: rows.len(),
+        first: rows.iter().map(|r| r.date).min(),
+        last: rows.iter().map(|r| r.date).max(),
+    })
+}
+
+pub fn delete_statement(dirs: &Dirs, account: &str, file: &str) -> Result<()> {
+    // Only names from the listing, so a name like "../x" can't reach other files.
+    let path = list_files(
+        &account_dir(dirs, &find_account(dirs, account)?.name),
+        &["csv"],
+    )?
+    .into_iter()
+    .find(|p| file_name(p) == file)
+    .ok_or_else(|| anyhow!("No file \"{file}\" in \"{account}\""))?;
+    std::fs::remove_file(path)?;
+    reload_statements(dirs)?;
+    Ok(())
 }
 
 /// Stores a photo under its content hash and returns its path. Storing the same photo twice
@@ -158,7 +324,12 @@ pub fn store_photo(dirs: &Dirs, bytes: &[u8], extension: &str) -> Result<PathBuf
 pub fn process_photo(dirs: &Dirs, ocr: &mut Option<Ocr>, path: &Path) -> Result<StoredReceipt> {
     let formats = receipt::load_formats(&dirs.formats.join("receipts"))?;
     let stored = read_photo(path, &formats, &dirs.models, ocr, false)?;
-    db::put_receipt(&open_db(dirs)?, &stored)?;
+    let mut conn = open_db(dirs)?;
+    let tx = conn.transaction()?;
+    db::put_receipt(&tx, &stored)?;
+    // The new receipt may explain a bank line or a cash withdrawal.
+    link_all(&tx, dirs, &formats)?;
+    tx.commit()?;
     Ok(stored)
 }
 
@@ -478,5 +649,77 @@ mod tests {
                 -4700
             );
         }
+    }
+
+    #[test]
+    fn adds_and_deletes_bank_exports() {
+        let data = tempfile::tempdir().unwrap();
+        let dirs = Dirs {
+            data: data.path().to_path_buf(),
+            formats: PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../formats")),
+            models: PathBuf::from("unused"),
+        };
+        assert!(create_account(&dirs, "../x", "dkb_new").is_err());
+        assert!(create_account(&dirs, "cash", "dkb_new").is_err());
+        assert!(create_account(&dirs, "giro", "nope").is_err());
+        create_account(&dirs, "giro", "dkb_new").unwrap();
+        assert!(create_account(&dirs, "giro", "dkb_new").is_err());
+
+        let header = "\"Girokonto\";\"DE00\"\n\"\"\n\"\"\n\"\"\n\
+            \"Buchungsdatum\";\"Wertstellung\";\"Status\";\"Zahlungspflichtige*r\";\"Zahlungsempfänger*in\";\"Verwendungszweck\";\"Umsatztyp\";\"IBAN\";\"Betrag (€)\"\n";
+        let rent = "\"01.11.26\";\"01.11.26\";\"Gebucht\";\"Me\";\"Landlord\";\"Miete\";\"Ausgang\";\"DE2\";\"-800,00\"\n";
+        let food = "\"03.11.26\";\"03.11.26\";\"Gebucht\";\"Me\";\"Bakery\";\"x\";\"Ausgang\";\"DE3\";\"-4,20\"\n";
+        let lines = || -> i64 {
+            open_db(&dirs)
+                .unwrap()
+                .query_row("select count(*) from statement", [], |r| r.get(0))
+                .unwrap()
+        };
+
+        // A file in another format is refused and not stored.
+        assert!(add_statement(&dirs, "giro", b"Datum,Betrag\n01.11.2026,5\n").is_err());
+        assert!(statement_files(&dirs, "giro").unwrap().is_empty());
+
+        let first = add_statement(&dirs, "giro", format!("{header}{rent}").as_bytes()).unwrap();
+        assert_eq!(first.lines, 1);
+        // An overlapping export adds only the new line.
+        add_statement(&dirs, "giro", format!("{header}{rent}{food}").as_bytes()).unwrap();
+        assert_eq!(statement_files(&dirs, "giro").unwrap().len(), 2);
+        assert_eq!(lines(), 2);
+
+        assert!(delete_statement(&dirs, "giro", "../account.toml").is_err());
+        delete_statement(&dirs, "giro", &first.name).unwrap();
+        assert_eq!(lines(), 2);
+        assert_eq!(statement_files(&dirs, "giro").unwrap().len(), 1);
+    }
+
+    /// Receipts from the app arrive after the bank lines and must still get linked.
+    #[test]
+    fn links_a_receipt_that_arrives_later() {
+        let data = tempfile::tempdir().unwrap();
+        let dirs = Dirs {
+            data: data.path().to_path_buf(),
+            formats: PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../formats")),
+            models: PathBuf::from("unused"),
+        };
+        create_account(&dirs, "giro", "dkb_new").unwrap();
+        let export = "\"Girokonto\";\"DE00\"\n\"\"\n\"\"\n\"\"\n\
+            \"Buchungsdatum\";\"Wertstellung\";\"Status\";\"Zahlungspflichtige*r\";\"Zahlungsempfänger*in\";\"Verwendungszweck\";\"Umsatztyp\";\"IBAN\";\"Betrag (€)\"\n\
+            \"24.11.26\";\"24.11.26\";\"Gebucht\";\"Me\";\"ALDI SUED\";\"Einkauf\";\"Ausgang\";\"DE1\";\"-2,08\"\n";
+        add_statement(&dirs, "giro", export.as_bytes()).unwrap();
+
+        let photo = store_photo(&dirs, b"not read", "jpg").unwrap();
+        // A hand-corrected text means the photo itself is never read.
+        std::fs::write(
+            photo.with_extension("txt"),
+            "ALDI SUD\n191682 Pommes Frites 1kg 1,59 A\n202730 River Zero 0,49 B\nBezahlung DKB Visa Debit\nBetrag 2,08 EUR\n23.11.2026 12:50 T-ID 1\n",
+        )
+        .unwrap();
+        process_photo(&dirs, &mut None, &photo).unwrap();
+        let links: i64 = open_db(&dirs)
+            .unwrap()
+            .query_row("select count(*) from link", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(links, 1);
     }
 }

@@ -1,29 +1,37 @@
 //! Browser pages. Logging in with the server token gives a session cookie; the pages only
 //! show what spenben-core computes.
 
+mod accounts;
+mod spending;
+
 use crate::{same_secret, Shared};
-use anyhow::Result;
 use askama::Template;
-use axum::extract::{Form, Path, RawQuery, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::extract::{Form, Path, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::Router;
-use chrono::NaiveDate;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::Deserialize;
-use spenben_core::data;
-use spenben_core::report::{self, Aggregate, Filter, GroupRow, Overview};
 use std::time::{Duration, SystemTime};
 
 const SESSION_COOKIE: &str = "session";
 const SESSION_DAYS: u64 = 30;
-/// Groups beyond these are summed as "other" in the chart, which gets unreadable otherwise.
-const CHART_GROUPS: usize = 8;
+const MAX_UPLOAD_BYTES: usize = 20 * 1024 * 1024;
 
 pub fn routes() -> Router<Shared> {
     Router::new()
-        .route("/", get(spending))
+        .route("/", get(spending::page))
+        .route("/export.xlsx", get(spending::export))
+        .route("/accounts", get(accounts::page).post(accounts::create))
+        .route(
+            "/accounts/{account}/statements",
+            post(accounts::upload).layer(axum::extract::DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
+        )
+        .route(
+            "/accounts/{account}/statements/{file}/delete",
+            post(accounts::delete),
+        )
         .route("/login", get(login_page).post(login))
         .route("/logout", post(logout))
         .route("/static/{file}", get(asset))
@@ -89,6 +97,24 @@ fn session_id(headers: &HeaderMap) -> Option<&str> {
         .find_map(|c| c.trim().strip_prefix(SESSION_COOKIE)?.strip_prefix('='))
 }
 
+/// For requests that change data: the session must be valid, and the request must come from
+/// one of our own pages. SameSite=Strict mostly ensures that already; Origin is a second check.
+fn may_change(server: &Shared, headers: &HeaderMap, uri: &Uri) -> bool {
+    let header = |name| {
+        headers
+            .get(name)
+            .and_then(|v: &HeaderValue| v.to_str().ok())
+    };
+    // HTTP/2 sends the host as part of the request's address, HTTP/1.1 as a header.
+    let host = header(header::HOST).or(uri.authority().map(|a| a.as_str()));
+    let same_origin = match (header(header::ORIGIN), host) {
+        (Some(origin), Some(host)) => origin == format!("https://{host}"),
+        (Some(_), None) => false,
+        (None, _) => true,
+    };
+    same_origin && logged_in(server, headers)
+}
+
 fn logged_in(server: &Shared, headers: &HeaderMap) -> bool {
     let Some(id) = session_id(headers) else {
         return false;
@@ -97,137 +123,6 @@ fn logged_in(server: &Shared, headers: &HeaderMap) -> bool {
     sessions
         .iter()
         .any(|(known, expires)| same_secret(id, known) && *expires > SystemTime::now())
-}
-
-#[derive(Template)]
-#[template(path = "spending.html")]
-struct SpendingPage {
-    from: String,
-    to: String,
-    /// Account name and whether it is selected.
-    accounts: Vec<(String, bool)>,
-    months: Vec<String>,
-    spending: Vec<Row>,
-    income: Vec<Row>,
-    total: Row,
-    /// The chart's data as JSON, safe to put inside a script element.
-    chart: String,
-    message: Option<String>,
-    ungrouped: usize,
-}
-
-struct Row {
-    name: String,
-    months: Vec<String>,
-    total: String,
-    per_month: String,
-}
-
-async fn spending(
-    State(server): State<Shared>,
-    headers: HeaderMap,
-    RawQuery(query): RawQuery,
-) -> Response {
-    if !logged_in(&server, &headers) {
-        return Redirect::to("/login").into_response();
-    }
-    match spending_page(&server, query.as_deref().unwrap_or("")) {
-        Ok(spending) => page(StatusCode::OK, spending),
-        Err(e) => {
-            eprintln!("Error: {e:#}");
-            (StatusCode::INTERNAL_SERVER_ERROR, format!("Error: {e:#}")).into_response()
-        }
-    }
-}
-
-fn spending_page(server: &Shared, query: &str) -> Result<SpendingPage> {
-    let mut filter = Filter::default();
-    let (mut from, mut to) = (String::new(), String::new());
-    for (key, value) in form_urlencoded::parse(query.as_bytes()) {
-        // Empty or broken dates mean no limit, like an empty field.
-        let date = NaiveDate::parse_from_str(&value, "%Y-%m-%d").ok();
-        match &*key {
-            "from" => (filter.from, from) = (date, value.into_owned()),
-            "to" => (filter.to, to) = (date, value.into_owned()),
-            "account" => filter.accounts.push(value.into_owned()),
-            _ => {}
-        }
-    }
-    let conn = data::open_db(&server.dirs)?;
-    let accounts = report::accounts(&conn)?
-        .into_iter()
-        .map(|a| {
-            let selected = filter.accounts.contains(&a);
-            (a, selected)
-        })
-        .collect();
-    let groups = report::data_groups(&server.dirs)?;
-    let mut page = SpendingPage {
-        from,
-        to,
-        accounts,
-        months: Vec::new(),
-        spending: Vec::new(),
-        income: Vec::new(),
-        total: Row {
-            name: String::new(),
-            months: Vec::new(),
-            total: String::new(),
-            per_month: String::new(),
-        },
-        chart: "{}".into(),
-        message: None,
-        ungrouped: 0,
-    };
-    let Some(result) = report::spending(&conn, groups, &filter)? else {
-        page.message = Some("No spending for this selection.".into());
-        return Ok(page);
-    };
-    fill(&mut page, &result)?;
-    Ok(page)
-}
-
-fn fill(page: &mut SpendingPage, result: &Aggregate) -> Result<()> {
-    let overview = Overview::new(result, CHART_GROUPS);
-    page.months = overview
-        .months
-        .iter()
-        .map(|m| format!("{:02}/{}", m.month, m.year))
-        .collect();
-    page.ungrouped = result.parties_without_group.len();
-    let row = |r: &GroupRow| Row {
-        name: r.name.clone(),
-        months: r.months.iter().map(|v| euro(*v)).collect(),
-        total: euro(r.total),
-        per_month: euro(result.per_month(r.total)),
-    };
-    page.spending = overview.spending.iter().map(row).collect();
-    page.income = overview.income.iter().map(row).collect();
-    page.total = row(&overview.total);
-    let chart = serde_json::json!({
-        "months": page.months,
-        "groups": overview.chart.iter().map(|r| {
-            serde_json::json!({"name": r.name, "values": r.months})
-        }).collect::<Vec<_>>(),
-    });
-    // "<" could end the script element early, e.g. in a party named "</script>".
-    page.chart = serde_json::to_string(&chart)?.replace('<', "\\u003c");
-    Ok(())
-}
-
-/// German number format, e.g. "1.234,56".
-fn euro(amount: f64) -> String {
-    let cents = (amount * 100.0).round() as i64;
-    let digits = (cents.abs() / 100).to_string();
-    let mut whole = String::new();
-    for (i, digit) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            whole.push('.');
-        }
-        whole.push(digit);
-    }
-    let sign = if cents < 0 { "-" } else { "" };
-    format!("{sign}{whole},{:02}", cents.abs() % 100)
 }
 
 /// Renders a page with headers that keep it from running scripts from elsewhere, inline
@@ -330,6 +225,21 @@ mod tests {
             send(get("session=guessed")).await.unwrap().status(),
             StatusCode::SEE_OTHER
         );
+
+        // Changes need a request from our own page. Over HTTP/2 the host is only in the URI.
+        let create = |origin: &str| {
+            Request::post("https://127.0.0.1:8080/accounts")
+                .header(header::COOKIE, &session)
+                .header(header::ORIGIN, origin)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from("name=giro&format=nope"))
+                .unwrap()
+        };
+        let own = send(create("https://127.0.0.1:8080")).await.unwrap();
+        // Refused by core for the unknown format, which means the request got past the check.
+        assert_eq!(own.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let foreign = send(create("https://evil.example")).await.unwrap();
+        assert_eq!(foreign.status(), StatusCode::FORBIDDEN);
 
         let logout = Request::post("/logout")
             .header(header::COOKIE, &session)

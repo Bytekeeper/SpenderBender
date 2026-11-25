@@ -6,7 +6,7 @@ edition = "2021"
 [dependencies]
 anyhow = { workspace = true }
 askama = "0.16.1"
-axum = "0.8"
+axum = { version = "0.8", features = ["multipart"] }
 axum-server = { version = "0.9", default-features = false, features = ["tls-rustls-no-provider"] }
 chrono = "0.4"
 form_urlencoded = "1"

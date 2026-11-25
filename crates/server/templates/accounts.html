@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Accounts · SpenderBender{% endblock %}
+{% block content %}
+<h1>Accounts</h1>
+{% if let Some(message) = message %}<p class="message">{{ message }}</p>{% endif %}
+{% if let Some(error) = error %}<p class="error">{{ error }}</p>{% endif %}
+
+{% if accounts.is_empty() %}
+<p>No accounts yet. Create one for each bank account, then upload its exports (CSV).</p>
+{% endif %}
+{% for account in accounts %}
+<section class="account">
+  <h2>{{ account.name }} <small>{{ account.format }}</small></h2>
+  {% if let Some(error) = account.error %}<p class="error">{{ error }}</p>{% endif %}
+  {% if !account.files.is_empty() %}
+  <table class="pure-table pure-table-horizontal">
+    <thead><tr><th>Period</th><th>Lines</th><th></th></tr></thead>
+    <tbody>
+      {% for file in account.files %}
+      <tr>
+        <td>{{ file.period }}</td>
+        <td class="amount">{{ file.lines }}</td>
+        <td><form method="post" action="/accounts/{{ account.name|urlencode }}/statements/{{ file.name|urlencode }}/delete"><button class="pure-button" type="submit">Delete</button></form></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  <form class="pure-form upload" method="post" action="/accounts/{{ account.name|urlencode }}/statements" enctype="multipart/form-data">
+    <input type="file" name="file" accept=".csv,text/csv" required>
+    <button class="pure-button pure-button-primary" type="submit">Upload export</button>
+  </form>
+</section>
+{% endfor %}
+
+<h2>New account</h2>
+<form class="pure-form pure-form-stacked" method="post" action="/accounts">
+  <label for="name">Name, e.g. "giro" (lowercase letters, digits, - and _)</label>
+  <input id="name" name="name" required maxlength="40" pattern="[a-z0-9_\-]+">
+  <label for="format">Bank format</label>
+  <select id="format" name="format">
+    {% for format in formats %}<option>{{ format }}</option>{% endfor %}
+  </select>
+  <button class="pure-button pure-button-primary" type="submit">Create</button>
+</form>
+{% endblock %}
