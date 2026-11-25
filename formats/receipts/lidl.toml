@@ -2,7 +2,7 @@ name = "LIDL"
 # The logo is often misread; the till's serial number "LDL-000-..." is plain text.
 detect = '(?i)\bL[I1]DL\b|\bLDL-\d'
 # Name, optional "price x count", price, tax class (A/B). "Preisvorteil" discounts have no tax class.
-item = '^(?P<name>.+?)(\s+\d+[,.]\d\d\s*x\s*\d+)?\s+(?P<price>-?\d+[,.]\d\d-?)(\s+[AB8])?$'
+item = '^(?P<name>.+?)(\s+\d+[,.]\d\d\s*x\s*\d+)?\s+[^\d\s-]?(?P<price>-?\d+[,.]\d\d-?)(\s+[AB8])?$'
 # Quantity line under the deposit return: "6 x 0,25".
 sub_line = '^-?\d+\s*[xX]\s*\d+[,.]\d\d$'
 # OCR often reads the "l" in "zahlen" as "i".

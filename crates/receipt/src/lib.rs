@@ -261,7 +261,11 @@ fn pair_by_order(text: &str, format: &ShopFormat) -> Option<Vec<Item>> {
 /// Expects exactly two decimals, which the format regexes enforce. Some shops print a
 /// discount as "0,50-", so a trailing minus also counts.
 fn parse_cents(price: &str) -> i64 {
-    let digits: String = price.chars().filter(char::is_ascii_digit).collect();
+    let mut digits: String = price.chars().filter(char::is_ascii_digit).collect();
+    // Prices never start with a zero and another digit; OCR reads "0,39" as "01,39".
+    if digits.len() > 3 && digits.starts_with('0') {
+        digits = digits.split_off(digits.len() - 2);
+    }
     let cents: i64 = digits.parse().unwrap_or(0);
     if price.contains('-') { -cents } else { cents }
 }
@@ -276,6 +280,7 @@ mod tests {
         assert_eq!(parse_cents("1.234,56"), 123456);
         assert_eq!(parse_cents("-0,50"), -50);
         assert_eq!(parse_cents("0,50-"), -50);
+        assert_eq!(parse_cents("-01,32"), -32);
     }
 
     fn load_format(name: &str) -> Vec<ShopFormat> {
