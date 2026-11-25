@@ -5,7 +5,8 @@ use chrono::NaiveDate;
 use clap::Parser;
 use qrcode::render::unicode::Dense1x2;
 use spenben_core::report::{self, Aggregate, Filter, GroupConfig};
-use spenben_core::{data, export, import, Dirs};
+use spenben_core::{export, import, Dirs};
+use spenben_core::{receipts, store};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
@@ -119,7 +120,7 @@ fn main() -> Result<()> {
                 to: args.to,
                 accounts: args.account,
             };
-            let conn = data::open_db(&args.dirs.into())?;
+            let conn = store::open_db(&args.dirs.into())?;
             let Some(result) = report::spending(&conn, groups, &filter)? else {
                 bail!(
                     "No spending in the database for these options; run `spenben rebuild` first?"
@@ -128,15 +129,15 @@ fn main() -> Result<()> {
             write_report(result, args.output)
         }
         Command::Rebuild { dirs, reread } => {
-            print_rebuilt(&data::rebuild(&dirs.into(), reread)?);
+            print_rebuilt(&store::rebuild(&dirs.into(), reread)?);
             Ok(())
         }
         Command::AddReceipt { photo, dirs } => {
             let dirs = dirs.into();
             let bytes = std::fs::read(&photo)?;
             let extension = photo.extension().and_then(|e| e.to_str()).unwrap_or("");
-            let path = data::store_photo(&dirs, &bytes, extension)?;
-            let stored = data::process_photo(&dirs, &mut None, &path)?;
+            let path = receipts::store_photo(&dirs, &bytes, extension)?;
+            let stored = receipts::process_photo(&dirs, &mut None, &path)?;
             match &stored.parsed {
                 Ok(r) if r.is_balanced() => println!(
                     "{}: {} items, {} {:?}",
@@ -176,7 +177,7 @@ fn load_groups(path: Option<&Path>) -> Result<GroupConfig> {
     path.map_or_else(|| Ok(GroupConfig::default()), report::load_groups)
 }
 
-fn print_rebuilt(rebuilt: &data::Rebuilt) {
+fn print_rebuilt(rebuilt: &store::Rebuilt) {
     let links = &rebuilt.links;
     println!(
         "Receipts: {:?}, statement lines: {}",

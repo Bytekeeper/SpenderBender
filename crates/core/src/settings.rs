@@ -1,8 +1,8 @@
 //! The two settings files in the data folder, edited as text: `groups.toml` and `links.toml`.
 
-use crate::data::{self, Dirs};
 use crate::link::Overrides;
 use crate::report::{self, GroupConfig};
+use crate::store::{self, Dirs};
 use anyhow::{Context, Result};
 
 #[derive(Clone, Copy)]
@@ -51,7 +51,7 @@ pub fn save(dirs: &Dirs, file: File, text: &str) -> Result<()> {
     std::fs::write(&tmp, text)?;
     std::fs::rename(&tmp, &path)?;
     if let File::Links = file {
-        data::reload_statements(dirs)?;
+        store::reload_statements(dirs)?;
     }
     Ok(())
 }

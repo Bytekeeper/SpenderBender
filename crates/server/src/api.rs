@@ -14,7 +14,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
-use spenben_core::data::{self, ReceiptState};
+use spenben_core::receipts;
+use spenben_core::receipts::ReceiptState;
 
 const MAX_PHOTO_BYTES: usize = 30 * 1024 * 1024;
 
@@ -62,7 +63,7 @@ async fn status(
     if !authorized(&server, &headers) {
         return unauthorized();
     }
-    answer(match data::find_photo(&server.dirs, &id) {
+    answer(match receipts::find_photo(&server.dirs, &id) {
         Some(path) => receipt_status(&server, &path).map(|(_, value)| (StatusCode::OK, value)),
         None => Ok((StatusCode::NOT_FOUND, json!({"error": "Unknown receipt"}))),
     })
@@ -70,8 +71,8 @@ async fn status(
 
 /// The ID is the photo's content hash, so the app can resend a photo without creating a copy.
 fn receipt_status(server: &Shared, path: &std::path::Path) -> Result<(ReceiptState, Value)> {
-    let id = data::photo_id(path);
-    let state = data::receipt_state(&server.dirs, path)?;
+    let id = receipts::photo_id(path);
+    let state = receipts::receipt_state(&server.dirs, path)?;
     let value = match &state {
         ReceiptState::Read(summary) => {
             let mut value = serde_json::to_value(summary)?;

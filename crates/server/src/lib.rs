@@ -13,8 +13,9 @@ use axum::Router;
 use receipt::Ocr;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use spenben_core::data;
+
 use spenben_core::Dirs;
+use spenben_core::{receipts, store};
 use std::collections::HashMap;
 use std::io::Write;
 use std::net::SocketAddr;
@@ -107,7 +108,7 @@ pub fn serve(dirs: Dirs, listen: SocketAddr) -> Result<()> {
     // Fail at start, not on the first photo, if the models are missing.
     let ocr = Ocr::load(&dirs.models)?;
     let (queue, jobs) = mpsc::channel();
-    for path in data::unprocessed_photos(&dirs)? {
+    for path in receipts::unprocessed_photos(&dirs)? {
         queue.send(path)?;
     }
     let worker_dirs = dirs.clone();
@@ -147,8 +148,8 @@ pub fn serve(dirs: Dirs, listen: SocketAddr) -> Result<()> {
 
 /// Stores a photo and has the background thread read it, unless it was read before.
 fn receive_photo(server: &Server, bytes: &[u8], extension: &str) -> Result<PathBuf> {
-    let path = data::store_photo(&server.dirs, bytes, extension)?;
-    if let data::ReceiptState::Pending = data::receipt_state(&server.dirs, &path)? {
+    let path = receipts::store_photo(&server.dirs, bytes, extension)?;
+    if let receipts::ReceiptState::Pending = receipts::receipt_state(&server.dirs, &path)? {
         // A repeated upload of a pending photo queues it twice; the worker skips the second.
         server.queue.lock().unwrap().send(path.clone())?;
     }
@@ -157,9 +158,9 @@ fn receive_photo(server: &Server, bytes: &[u8], extension: &str) -> Result<PathB
 
 fn read_photos(server: &Server, dirs: &Dirs, mut ocr: Option<Ocr>, jobs: mpsc::Receiver<PathBuf>) {
     for path in jobs {
-        let name = data::file_name(&path);
+        let name = store::file_name(&path);
         let _reading = server.receipt_lock.lock().unwrap();
-        match data::process_if_new(dirs, &mut ocr, &path) {
+        match receipts::process_if_new(dirs, &mut ocr, &path) {
             Ok(None) => {}
             Ok(Some(stored)) => match stored.parsed {
                 Ok(r) => println!(

@@ -1,6 +1,7 @@
 //! The SQLite database is a cache: `rebuild` recreates it from the data folder at any time.
 
-use crate::data::{StatementRow, StoredReceipt};
+use crate::receipts::StoredReceipt;
+use crate::statements::StatementRow;
 use anyhow::Result;
 use receipt::Payment;
 use rusqlite::{params, Connection, OptionalExtension};

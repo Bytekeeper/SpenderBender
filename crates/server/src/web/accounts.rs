@@ -8,7 +8,8 @@ use axum::extract::{Form, Multipart, Path, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
-use spenben_core::data::{self, StatementFile};
+use spenben_core::statements;
+use spenben_core::statements::StatementFile;
 
 #[derive(Template)]
 #[template(path = "accounts.html")]
@@ -56,7 +57,7 @@ pub async fn create(
         return StatusCode::FORBIDDEN.into_response();
     }
     let name = form.name.trim();
-    let done = data::create_account(&server.dirs, name, &form.format)
+    let done = statements::create_account(&server.dirs, name, &form.format)
         .map(|()| Some(format!("Created the account \"{name}\".")));
     render(&server, done)
 }
@@ -77,7 +78,7 @@ pub async fn upload(
             .await?
             .ok_or_else(|| anyhow!("Choose a file to upload"))?;
         let bytes = field.bytes().await?;
-        let file = data::add_statement(&server.dirs, &account, &bytes)?;
+        let file = statements::add_statement(&server.dirs, &account, &bytes)?;
         Ok(Some(format!(
             "Added {} lines ({}) to \"{account}\". Lines that were in an earlier export count once.",
             file.lines,
@@ -97,7 +98,7 @@ pub async fn delete(
     if !may_change(&server, &headers, &uri) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let done = data::delete_statement(&server.dirs, &account, &file)
+    let done = statements::delete_statement(&server.dirs, &account, &file)
         .map(|()| Some(format!("Deleted the export from \"{account}\".")));
     render(&server, done)
 }
@@ -114,10 +115,11 @@ fn render(server: &Shared, done: Result<Option<String>>) -> Response {
         StatusCode::OK
     };
     let page = (|| -> Result<AccountsPage> {
-        let accounts = data::accounts(&server.dirs)?
+        let accounts = statements::accounts(&server.dirs)?
             .into_iter()
             .map(|account| {
-                let (files, error) = match data::statement_files(&server.dirs, &account.name) {
+                let (files, error) = match statements::statement_files(&server.dirs, &account.name)
+                {
                     Ok(files) => (files.iter().map(file_view).collect(), None),
                     Err(e) => (Vec::new(), Some(format!("{e:#}"))),
                 };
@@ -131,7 +133,7 @@ fn render(server: &Shared, done: Result<Option<String>>) -> Response {
             .collect();
         Ok(AccountsPage {
             accounts,
-            formats: data::bank_formats(&server.dirs)?,
+            formats: statements::bank_formats(&server.dirs)?,
             message,
             error,
         })

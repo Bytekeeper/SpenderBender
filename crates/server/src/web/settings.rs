@@ -9,9 +9,10 @@ use axum::extract::{Form, Path, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
-use spenben_core::data;
+
 use spenben_core::report::{self, Filter};
 use spenben_core::settings::{self, File};
+use spenben_core::store;
 
 #[derive(Template)]
 #[template(path = "settings.html")]
@@ -79,7 +80,7 @@ fn render(
             Some((File::Links, text)) => links = text,
             None => {}
         }
-        let conn = data::open_db(&server.dirs)?;
+        let conn = store::open_db(&server.dirs)?;
         let all = report::spending(
             &conn,
             report::data_groups(&server.dirs)?,

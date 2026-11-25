@@ -8,8 +8,9 @@ use axum::extract::{RawQuery, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use chrono::NaiveDate;
+use spenben_core::export;
 use spenben_core::report::{self, Aggregate, Filter, GroupRow, Overview};
-use spenben_core::{data, export};
+use spenben_core::store;
 
 /// Groups beyond these are summed as "other" in the chart, which gets unreadable otherwise.
 const CHART_GROUPS: usize = 8;
@@ -84,7 +85,7 @@ pub async fn export(
     }
     let (filter, _, _) = parse_filter(query.as_deref().unwrap_or(""));
     let workbook = (|| -> Result<Option<Vec<u8>>> {
-        let conn = data::open_db(&server.dirs)?;
+        let conn = store::open_db(&server.dirs)?;
         let groups = report::data_groups(&server.dirs)?;
         report::spending(&conn, groups, &filter)?
             .map(|result| export::xlsx(&result))
@@ -115,7 +116,7 @@ pub async fn export(
 
 fn spending_page(server: &Shared, query: &str) -> Result<SpendingPage> {
     let (filter, from, to) = parse_filter(query);
-    let conn = data::open_db(&server.dirs)?;
+    let conn = store::open_db(&server.dirs)?;
     let accounts = report::accounts(&conn)?
         .into_iter()
         .map(|a| {
