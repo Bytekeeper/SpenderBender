@@ -376,7 +376,10 @@ fn receipt_column(boxes: Vec<Corners>, angle: f32) -> Vec<Corners> {
         .windows(2)
         .map(|w| {
             let middle = (w[0] + w[1]) / 2.0;
-            spans.iter().filter(|&&(x0, x1)| x0 < middle && middle < x1).count()
+            spans
+                .iter()
+                .filter(|&&(x0, x1)| x0 < middle && middle < x1)
+                .count()
         })
         .collect();
     let Some((peak, &most)) = counts.iter().enumerate().max_by_key(|&(_, c)| *c) else {
@@ -520,7 +523,11 @@ mod tests {
         receipt.push(at(900.0, 800.0, 800.0));
         // Keyboard labels left of the receipt, some above each other.
         let mut boxes = receipt.clone();
-        boxes.extend([at(100.0, 300.0, 80.0), at(110.0, 400.0, 60.0), at(250.0, 500.0, 60.0)]);
+        boxes.extend([
+            at(100.0, 300.0, 80.0),
+            at(110.0, 400.0, 60.0),
+            at(250.0, 500.0, 60.0),
+        ]);
         assert_eq!(receipt_column(boxes, 0.0), receipt);
     }
 }
