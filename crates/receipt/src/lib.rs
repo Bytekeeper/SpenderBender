@@ -18,6 +18,10 @@ pub struct ShopFormat {
     /// Matches one item line; needs the named groups `name` and `price`, `article` is optional.
     #[serde(with = "serde_regex")]
     pub item: Regex,
+    /// Matches a line under an item that belongs to it, e.g. "2 Stk x 0,49"; may capture a
+    /// `price` that OCR moved there from the item line.
+    #[serde(with = "serde_regex", default)]
+    pub sub_line: Option<Regex>,
     /// Matches the total line; needs the named group `price`. Item lines after it are ignored.
     #[serde(with = "serde_regex")]
     pub total: Regex,
@@ -182,7 +186,76 @@ pub fn parse(text: &str, formats: &[ShopFormat]) -> Result<Receipt> {
             });
         }
     }
+    if let Some(items) = pair_by_order(text, format) {
+        receipt.items = items;
+    }
     Ok(receipt)
+}
+
+/// Pairs names and prices by their order instead of their line. OCR puts a price on the line
+/// of the next or previous item when the paper is bent, but keeps the order within the name
+/// column and within the price column. Only used when both columns have the same length, so a
+/// lost name or price can't shift all items after it.
+fn pair_by_order(text: &str, format: &ShopFormat) -> Option<Vec<Item>> {
+    // A line with only a price, maybe after a stray character and before a tax class.
+    let price_only =
+        Regex::new(r"^\S?\s*(?P<price>-?\d+[,.‚]{1,2} ?\d\d-?)(\s*\S){0,2}$").expect("valid regex");
+    let mut names: Vec<(Option<String>, String)> = Vec::new();
+    let mut prices: Vec<i64> = Vec::new();
+    // Names after the last price are the receipt's footer, unless a price is still unpaired.
+    let mut names_before_last_price = 0;
+    let mut started = false;
+    for line in text.lines().map(str::trim) {
+        if format.total.is_match(line) {
+            break;
+        }
+        let item = format.item.captures(line);
+        started |= item.is_some();
+        if !started {
+            continue;
+        }
+        let price = if let Some(c) = format.sub_line.as_ref().and_then(|r| r.captures(line)) {
+            c.name("price").map(|p| p.as_str().to_string())
+        } else if let Some(c) = item {
+            let article = c.name("article").map(|a| a.as_str().to_string());
+            names.push((article, c["name"].trim().to_string()));
+            Some(c["price"].to_string())
+        } else if let Some(c) = price_only.captures(line) {
+            Some(c["price"].to_string())
+        } else {
+            // Lines like "1" or "0" are OCR noise from the price column, not names.
+            if line.chars().filter(|c| c.is_alphabetic()).count() >= 3 {
+                match line.split_once(' ') {
+                    Some((article, name))
+                        if article.len() >= 4 && article.chars().all(|c| c.is_ascii_digit()) =>
+                    {
+                        names.push((Some(article.to_string()), name.trim().to_string()))
+                    }
+                    _ => names.push((None, line.to_string())),
+                }
+            }
+            None
+        };
+        if let Some(price) = price {
+            prices.push(parse_cents(&price));
+            names_before_last_price = names.len();
+        }
+    }
+    names.truncate(names_before_last_price.max(prices.len()));
+    if names.is_empty() || names.len() != prices.len() {
+        return None;
+    }
+    Some(
+        names
+            .into_iter()
+            .zip(prices)
+            .map(|((article, name), cents)| Item {
+                article,
+                name,
+                cents,
+            })
+            .collect(),
+    )
 }
 
 /// Expects exactly two decimals, which the format regexes enforce. Some shops print a
@@ -345,6 +418,43 @@ Betreg 7,24 EUR
             receipt.items[2],
             item(Some("545518"), "Bri. Burger Lauge", 169)
         );
+        assert!(receipt.is_balanced());
+    }
+
+    /// Real Aldi OCR lines from a bent receipt: from the second item on, each name got the
+    /// price of the line below, one price stands alone, and a name lost its price.
+    #[test]
+    fn pairs_aldi_prices_by_order() {
+        let text = "\
+ALDI SUD
+166932 Heidelbeeren 300g 3. 99
+0, 89 A
+191514 Backerbsen 1.69 A
+187194 Semmeibrdsel 2,59 A
+507411 Bergbauernkäse 1.99 A
+507088 Laugen Brioche 0,79 A
+229921 Gurke Stk
+K-U-N-D-E-N-B-E-L-E-G
+Betrag 11,94 EUR
+";
+        let receipt = parse(text, &load_format("aldi")).unwrap();
+        let prices: Vec<(&str, i64)> = receipt
+            .items
+            .iter()
+            .map(|i| (i.name.as_str(), i.cents))
+            .collect();
+        assert_eq!(
+            prices,
+            [
+                ("Heidelbeeren 300g", 399),
+                ("Backerbsen", 89),
+                ("Semmeibrdsel", 169),
+                ("Bergbauernkäse", 259),
+                ("Laugen Brioche", 199),
+                ("Gurke Stk", 79),
+            ]
+        );
+        assert_eq!(receipt.items[5].article.as_deref(), Some("229921"));
         assert!(receipt.is_balanced());
     }
 

@@ -2,6 +2,8 @@ name = "REWE"
 detect = '(?i)\bREWE\b'
 # Name, price, tax class (A/B), sometimes a "*" mark. OCR often reads "B" as "8" or drops the space.
 item = '^(?P<name>.+?)\s+(?P<price>-?\d+[,.]\d\d-?)\s*[AB8](\s*\*)?$'
+# Quantity line under an item: "2 Stk x 0,49"; its price is on the line above.
+sub_line = '(?i)^\d+\s*Stk\s*x\s*\d+[,.]\s?\d\d(\s+(?P<price>-?\d+[,.]\s?\d\d-?)\s*[AB8]?(\s*\*)?)?$'
 total = '(?i)^SUMME\D*(?P<price>\d+[,.]\d\d)'
 date = '(?P<date>\d\d\.\d\d\.\d{4})'
 date_format = "%d.%m.%Y"
