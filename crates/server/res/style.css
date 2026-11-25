@@ -19,3 +19,9 @@ nav form { display: inline; margin-left: 1em; }
 .receipt img { max-width: min(100%, 420px); border: 1px solid #ddd; }
 .receipt > div { flex: 1; min-width: 300px; }
 .receipt textarea { width: 100%; font-family: monospace; }
+.settings { display: flex; flex-wrap: wrap; gap: 1.5em; align-items: flex-start; }
+.settings form { flex: 2; min-width: 300px; }
+.ungrouped { flex: 1; min-width: 200px; }
+.ungrouped ul { padding-left: 1.2em; }
+textarea { width: 100%; font-family: monospace; }
+pre { background: #f4f4f4; padding: 0.5em; overflow-x: auto; }

@@ -3,6 +3,7 @@
 
 mod accounts;
 mod receipts;
+mod settings;
 mod spending;
 
 use crate::{same_secret, Shared};
@@ -34,6 +35,8 @@ pub fn routes() -> Router<Shared> {
                 .layer(axum::extract::DefaultBodyLimit::max(MAX_PHOTOS_BYTES)),
         )
         .route("/receipt/{id}", get(receipts::detail))
+        .route("/settings", get(settings::page))
+        .route("/settings/{file}", post(settings::save))
         .route("/receipt/{id}/photo", get(receipts::photo))
         .route("/receipt/{id}/text", post(receipts::correct))
         .route(

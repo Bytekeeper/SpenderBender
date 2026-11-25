@@ -29,6 +29,16 @@ pub struct Overrides {
     link: Vec<ManualLink>,
 }
 
+impl Overrides {
+    /// Fails on what linking would trip over later, e.g. a broken regular expression.
+    pub fn check(&self) -> Result<()> {
+        if let Some(pattern) = &self.cash_withdrawal {
+            Regex::new(pattern).context("cash_withdrawal")?;
+        }
+        Ok(())
+    }
+}
+
 /// Bank lines have no stable ID, so one is named by account, date and amount.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}Settings · SpenderBender{% endblock %}
+{% block content %}
+<h1>Settings</h1>
+{% if let Some(message) = message %}<p class="message">{{ message }}</p>{% endif %}
+{% if let Some(error) = error %}<p class="error">{{ error }}</p>{% endif %}
+
+<h2>Groups</h2>
+<div class="settings">
+  <form class="pure-form pure-form-stacked" method="post" action="/settings/groups">
+    <p>Each line maps a regular expression to a group. <code>[parties]</code> matches the party
+    of a bank line, <code>[items]</code> the name of a receipt item; the first matching line
+    wins, and both are compared in lowercase. Items without a match count in their shop's group.</p>
+<pre>[parties]
+"landlord|hausverwaltung" = "Rent"
+"rewe|aldi|lidl" = "Groceries"
+
+[items]
+"pfand" = "Deposit"
+"zahnpasta|shampoo" = "Drugstore"</pre>
+    <textarea name="text" rows="20" spellcheck="false">{{ groups }}</textarea>
+    <button class="pure-button pure-button-primary" type="submit">Save groups</button>
+  </form>
+  <div class="ungrouped">
+    {% if !parties_without_group.is_empty() %}
+    <h3>Parties without a group</h3>
+    <ul>{% for p in parties_without_group %}<li>{{ p }}</li>{% endfor %}</ul>
+    {% endif %}
+    {% if !items_without_group.is_empty() %}
+    <h3>Receipt items without a group</h3>
+    <ul>{% for i in items_without_group %}<li>{{ i }}</li>{% endfor %}</ul>
+    {% endif %}
+  </div>
+</div>
+
+<h2>Links</h2>
+<form class="pure-form pure-form-stacked" method="post" action="/settings/links">
+  <p><code>cash_withdrawal</code> finds cash withdrawals in bank lines; cash receipts are paid
+  from them. <code>no_link</code> lists receipts without a bank line, e.g. paid with a card whose
+  account isn't imported; <code>[[link]]</code> links a receipt to a bank line by hand. A receipt
+  is named by the start of its ID, shown on its page.</p>
+<pre>cash_withdrawal = "sparkasse|bargeld"
+no_link = ["3f2a9c01"]
+
+[[link]]
+receipt = "a81c44d0"
+account = "giro"
+date = 2026-11-24
+cents = -2080</pre>
+  <textarea name="text" rows="12" spellcheck="false">{{ links }}</textarea>
+  <button class="pure-button pure-button-primary" type="submit">Save links</button>
+</form>
+{% endblock %}

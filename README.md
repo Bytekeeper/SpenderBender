@@ -107,6 +107,10 @@ fingerprint it shows (SHA-256) with the pin `spenben serve` prints, then accept 
   its CSV exports. Exports may overlap; repeated lines count once. A file the format can't
   read is refused.
 
+- **Settings**: `groups.toml` and `links.toml` as text, checked before saving; a broken
+  regular expression or a misspelled key is refused. Parties and receipt items without a
+  group are listed next to the groups.
+
 New receipts and exports are linked to each other right away. A login lasts 30 days, or
 until the server restarts.
 

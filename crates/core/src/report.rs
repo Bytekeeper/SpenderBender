@@ -50,6 +50,7 @@ impl From<NaiveDate> for MonthYear {
 }
 
 #[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct GroupConfig {
     /// Groups for bank lines, by party. A table keeps the file order, so the first matching
     /// line wins.
@@ -289,6 +290,13 @@ pub struct Filter {
     pub to: Option<NaiveDate>,
     /// Cash receipts are in the account "cash".
     pub accounts: Vec<String>,
+}
+
+/// Fails on a broken regular expression or a group that isn't text.
+pub fn check_groups(config: &GroupConfig) -> Result<()> {
+    matchers(&config.parties).context("[parties]")?;
+    matchers(&config.items).context("[items]")?;
+    Ok(())
 }
 
 pub fn load_groups(path: &Path) -> Result<GroupConfig> {

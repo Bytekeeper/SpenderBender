@@ -33,6 +33,8 @@ struct DetailPage {
 
 struct EntryView {
     id: String,
+    /// Enough of the ID to name the receipt in links.toml.
+    short_id: String,
     /// Shop, or what is known instead.
     title: String,
     when: String,
@@ -57,6 +59,7 @@ fn view(entry: &Entry) -> EntryView {
     };
     EntryView {
         id: entry.id.clone(),
+        short_id: entry.id.chars().take(12).collect(),
         title: entry.shop.clone().unwrap_or_else(|| "unknown shop".into()),
         when: [entry.date.as_deref(), entry.time.as_deref()]
             .into_iter()

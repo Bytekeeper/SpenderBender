@@ -8,5 +8,6 @@ pub mod import;
 pub mod link;
 pub mod receipts;
 pub mod report;
+pub mod settings;
 
 pub use data::Dirs;

@@ -9,6 +9,7 @@
   Status: {{ receipt.status }}{% if receipt.retaken %}, replaced by a retake{% endif %}.
   {% if !receipt.payment.is_empty() %}Paid: {{ receipt.payment }}.{% endif %}
   {% if let Some(line) = receipt.bank_line %}Bank line: {{ line }}.{% endif %}
+  ID: <code>{{ receipt.short_id }}</code>
 </p>
 
 <div class="receipt">
