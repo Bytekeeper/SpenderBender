@@ -2,8 +2,9 @@
 //! parties and receipt item names to group names.
 
 use crate::import::{import, ImportConfig, Record};
+use crate::Dirs;
 use ahash::AHashMap;
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, Context, Result};
 use chrono::{Datelike, NaiveDate};
 use regex::Regex;
 use rusqlite::Connection;
@@ -199,6 +200,88 @@ impl Groups {
     }
 }
 
+/// A report split into spending and income, with spending as positive amounts.
+pub struct Overview {
+    pub months: Vec<MonthYear>,
+    /// Groups with more spending than income, largest first.
+    pub spending: Vec<GroupRow>,
+    /// Groups with more income than spending.
+    pub income: Vec<GroupRow>,
+    /// Spending of all groups per month and in total.
+    pub total: GroupRow,
+    /// The largest spending groups, and the rest summed as "other".
+    pub chart: Vec<GroupRow>,
+}
+
+pub struct GroupRow {
+    pub name: String,
+    /// One amount per month of `Overview::months`.
+    pub months: Vec<f64>,
+    pub total: f64,
+}
+
+impl Overview {
+    pub fn new(result: &Aggregate, chart_groups: usize) -> Self {
+        let months: Vec<MonthYear> = result.stats_monthly.iter().map(|(m, _)| *m).collect();
+        let sum = |values: &[f64]| values.iter().sum::<f64>();
+        let mut spending = Vec::new();
+        let mut income = Vec::new();
+        for (name, values) in &result.stats_grouped {
+            let amounts: Vec<f64> = values.iter().map(|(_, v)| *v).collect();
+            if sum(&amounts) >= 0.0 {
+                income.push(GroupRow {
+                    name: name.clone(),
+                    total: sum(&amounts),
+                    months: amounts,
+                });
+            } else {
+                // Not -v: a month without spending would become -0.
+                let spent: Vec<f64> = amounts.iter().map(|v| 0.0 - v).collect();
+                spending.push(GroupRow {
+                    name: name.clone(),
+                    total: sum(&spent),
+                    months: spent,
+                });
+            }
+        }
+        let add = |rows: &[GroupRow]| -> Vec<f64> {
+            (0..months.len())
+                .map(|i| rows.iter().map(|r| r.months[i]).sum())
+                .collect()
+        };
+        let total_months = add(&spending);
+        let total = GroupRow {
+            name: "Total spending".into(),
+            total: sum(&total_months),
+            months: total_months,
+        };
+        let mut chart: Vec<GroupRow> = spending
+            .iter()
+            .take(chart_groups)
+            .map(|r| GroupRow {
+                name: r.name.clone(),
+                months: r.months.clone(),
+                total: r.total,
+            })
+            .collect();
+        if spending.len() > chart_groups {
+            let other = add(&spending[chart_groups..]);
+            chart.push(GroupRow {
+                name: "other".into(),
+                total: sum(&other),
+                months: other,
+            });
+        }
+        Overview {
+            months,
+            spending,
+            income,
+            total,
+            chart,
+        }
+    }
+}
+
 /// Which spending to sum; `None` and an empty list mean no limit.
 #[derive(Default)]
 pub struct Filter {
@@ -214,9 +297,30 @@ pub fn load_groups(path: &Path) -> Result<GroupConfig> {
     toml::from_str(&text).with_context(|| format!("Parsing {}", path.display()))
 }
 
+/// The groups of the data folder, `data/groups.toml`; without it every party is its own group.
+pub fn data_groups(dirs: &Dirs) -> Result<GroupConfig> {
+    let path = dirs.data.join("groups.toml");
+    if path.exists() {
+        load_groups(&path)
+    } else {
+        Ok(GroupConfig::default())
+    }
+}
+
+/// Accounts in the database, including "cash" for cash receipts.
+pub fn accounts(conn: &Connection) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare("select distinct account from spending order by account")?;
+    let accounts = stmt.query_map([], |row| row.get(0))?;
+    Ok(accounts.collect::<rusqlite::Result<_>>()?)
+}
+
 /// Sums the spending in the database, with receipt items in place of the bank lines they
-/// explain.
-pub fn spending(conn: &Connection, groups: GroupConfig, filter: &Filter) -> Result<Aggregate> {
+/// explain. `None` if nothing matches the filter.
+pub fn spending(
+    conn: &Connection,
+    groups: GroupConfig,
+    filter: &Filter,
+) -> Result<Option<Aggregate>> {
     let mut groups = Groups::new(groups)?;
     let mut stmt = conn
         .prepare("select date, account, party1, party2, name, cents, receipt_id from spending")?;
@@ -246,9 +350,9 @@ pub fn spending(conn: &Connection, groups: GroupConfig, filter: &Filter) -> Resu
         count += 1;
     }
     if count == 0 {
-        bail!("No spending in the database for these options; run `spenben rebuild` first?");
+        return Ok(None);
     }
-    groups.aggregate()
+    groups.aggregate().map(Some)
 }
 
 /// Sums one bank export directly, without the database.
@@ -288,5 +392,36 @@ mod tests {
         let (_, values) = &result.stats_grouped[0];
         let amounts: Vec<f64> = values.iter().map(|(_, a)| *a).collect();
         assert_eq!(amounts, [-1.0, -2.0, -3.0, -4.0, -5.0, -6.0, -7.0]);
+    }
+
+    #[test]
+    fn overview_splits_spending_and_income() {
+        let mut groups = Groups::new(GroupConfig::default()).unwrap();
+        let mut push = |month, party: &str, amount| {
+            let date = NaiveDate::from_ymd_opt(2026, month, 1).unwrap();
+            let record = Record {
+                date,
+                party1: party,
+                party2: party,
+                description: "",
+                amount,
+            };
+            groups.push(record, None);
+        };
+        push(1, "Rent", -800.0);
+        push(2, "Rent", -800.0);
+        push(1, "Bakery", -5.0);
+        push(2, "Shop", -3.0);
+        push(2, "Shop", 1.0);
+        push(1, "Salary", 2000.0);
+        let overview = Overview::new(&groups.aggregate().unwrap(), 2);
+        let names = |rows: &[GroupRow]| rows.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&overview.spending), ["rent", "bakery", "shop"]);
+        assert_eq!(names(&overview.income), ["salary"]);
+        assert_eq!(overview.spending[2].months, [0.0, 2.0]);
+        assert_eq!(overview.total.months, [805.0, 802.0]);
+        assert_eq!(overview.total.total, 1607.0);
+        assert_eq!(names(&overview.chart), ["rent", "bakery", "other"]);
+        assert_eq!(overview.chart[2].months, [0.0, 2.0]);
     }
 }

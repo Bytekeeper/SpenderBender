@@ -64,7 +64,7 @@ spenben add-receipt photo.jpg   # store and read one photo
 spenben rebuild                 # recreate data/spenben.sqlite from data/
 ```
 
-### Server for the phone app
+### Server for the app and the browser
 
 ```sh
 export SPENBEN_TOKEN=$(openssl rand -hex 32)   # keep it: the app needs the same token
@@ -89,6 +89,16 @@ must be paired again.
 Behind your own web server with a normal certificate, leave the pin in the app empty. The app
 refuses plain `http://` to addresses outside private networks (10.x, 172.16–31.x, 192.168.x,
 fc00::/7).
+
+### Web interface
+
+Open the server's address in a browser, e.g. `https://192.168.1.10:8080`, and log in with the
+token. The browser warns once about the certificate, as no authority signed it: compare the
+fingerprint it shows (SHA-256) with the pin `spenben serve` prints, then accept it.
+
+The start page shows spending per month and group as a chart and a table, filtered by dates
+and accounts. Groups come from `data/groups.toml` (see "Spending report"), read on every
+page load. A login lasts 30 days, or until the server restarts.
 
 ### Android app
 

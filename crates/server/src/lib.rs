@@ -1,40 +1,40 @@
-//! Receives receipt photos from the phone app. Reading a photo takes seconds, so an upload
-//! returns at once and one background thread reads the photos in order.
+//! HTTPS server for the phone app (`api`) and the browser (`web`). Handlers only translate
+//! between HTTP and spenben-core; the logic lives there.
 //!
-//! `POST /receipts` with the photo as body (image/jpeg or image/png) stores it and answers
-//! with its ID. `GET /receipts/<id>` tells whether it is read yet and what was found.
-//! Both need the header `Authorization: Bearer <SPENBEN_TOKEN>`.
-//!
-//! The server speaks HTTPS with its own certificate. Home servers rarely have a domain name,
-//! so no certificate authority can sign it; the app pins the certificate's hash instead.
+//! The server has its own certificate. Home servers rarely have a domain name, so no
+//! certificate authority can sign it; the app pins the certificate's hash instead, and a
+//! browser asks once whether to trust it.
+
+mod api;
+mod web;
 
 use anyhow::{bail, Result};
-use qrcode::render::unicode::Dense1x2;
+use axum::Router;
 use receipt::Ocr;
-use serde_json::{json, Value};
+use serde_json::json;
 use sha2::{Digest, Sha256};
-use spenben_core::data::{self, ReceiptState};
+use spenben_core::data;
 use spenben_core::Dirs;
+use std::collections::HashMap;
 use std::io::Write;
 use std::net::SocketAddr;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Arc};
-use warp::http::StatusCode;
-use warp::hyper::body::Bytes;
-use warp::reply::Response;
-use warp::{Filter, Reply};
+use std::path::PathBuf;
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::SystemTime;
 
-const MAX_PHOTO_BYTES: u64 = 30 * 1024 * 1024;
 const MIN_TOKEN_LEN: usize = 32;
 
 struct Server {
     dirs: Dirs,
     token: String,
-    queue: mpsc::Sender<PathBuf>,
+    /// Photos for the background thread that reads them.
+    queue: Mutex<mpsc::Sender<PathBuf>>,
+    /// Browser logins: session ID and when it expires.
+    sessions: Mutex<HashMap<String, SystemTime>>,
 }
 
-type Answer = (StatusCode, Value);
+type Shared = Arc<Server>;
 
 struct Certificate {
     pem: String,
@@ -43,7 +43,7 @@ struct Certificate {
     pin: String,
 }
 
-fn token() -> Result<String> {
+pub fn token() -> Result<String> {
     let token = std::env::var("SPENBEN_TOKEN").unwrap_or_default();
     if token.len() < MIN_TOKEN_LEN {
         bail!(
@@ -90,22 +90,12 @@ fn certificate(dirs: &Dirs) -> Result<Certificate> {
     })
 }
 
-/// Prints a QR code for the app with the server's URL, token and certificate pin.
-pub fn pair(dirs: &Dirs, url: &str) -> Result<()> {
+/// What the app needs to connect, as JSON for a QR code: URL, token and certificate pin.
+pub fn pairing_code(dirs: &Dirs, url: &str) -> Result<String> {
     if !url.starts_with("https://") {
         bail!("The URL must start with https://");
     }
-    let code = json!({"url": url, "token": token()?, "pin": certificate(dirs)?.pin});
-    let qr = qrcode::QrCode::new(code.to_string())
-        .map_err(|e| anyhow::anyhow!("QR code: {e}"))?
-        .render::<Dense1x2>()
-        // Inverted, because terminals mostly show light text on dark.
-        .dark_color(Dense1x2::Light)
-        .light_color(Dense1x2::Dark)
-        .build();
-    println!("{qr}");
-    println!("In the app: Server > Scan QR code. The code holds the token, so don't share it.");
-    Ok(())
+    Ok(json!({"url": url, "token": token()?, "pin": certificate(dirs)?.pin}).to_string())
 }
 
 pub fn serve(dirs: Dirs, listen: SocketAddr) -> Result<()> {
@@ -119,87 +109,34 @@ pub fn serve(dirs: Dirs, listen: SocketAddr) -> Result<()> {
     }
     let worker_dirs = dirs.clone();
     std::thread::spawn(move || read_photos(&worker_dirs, Some(ocr), jobs));
-    let server = Arc::new(Server { dirs, token, queue });
+    let server = Arc::new(Server {
+        dirs,
+        token,
+        queue: Mutex::new(queue),
+        sessions: Mutex::new(HashMap::new()),
+    });
+    let app: Router = api::routes().merge(web::routes()).with_state(server);
 
-    let auth = warp::header::optional::<String>("authorization");
-    let upload = {
-        let server = server.clone();
-        warp::post()
-            .and(warp::path!("receipts"))
-            .and(auth)
-            .and(warp::header::optional::<String>("content-type"))
-            .and(warp::body::content_length_limit(MAX_PHOTO_BYTES))
-            .and(warp::body::bytes())
-            .map(move |auth, content_type, body: Bytes| {
-                respond(upload(&server, auth, content_type, &body))
-            })
-    };
-    let status = warp::get()
-        .and(warp::path!("receipts" / String))
-        .and(auth)
-        .map(move |id: String, auth| respond(status(&server, auth, &id)));
-
+    let _ = rustls::crypto::ring::default_provider().install_default();
     tokio::runtime::Runtime::new()?.block_on(async {
-        let (addr, running) = warp::serve(upload.or(status))
-            .tls()
-            .cert(cert.pem)
-            .key(cert.key_pem)
-            .try_bind_with_graceful_shutdown(listen, std::future::pending())?;
-        println!("Listening on https://{addr}, certificate pin {}", cert.pin);
-        running.await;
+        let config = axum_server::tls_rustls::RustlsConfig::from_pem(
+            cert.pem.into_bytes(),
+            cert.key_pem.into_bytes(),
+        )
+        .await?;
+        let handle = axum_server::Handle::new();
+        let listening = handle.clone();
+        let pin = cert.pin;
+        tokio::spawn(async move {
+            if let Some(addr) = listening.listening().await {
+                println!("Listening on https://{addr}, certificate pin {pin}");
+            }
+        });
+        axum_server::bind_rustls(listen, config)
+            .handle(handle)
+            .serve(app.into_make_service())
+            .await?;
         Ok(())
-    })
-}
-
-fn upload(
-    server: &Server,
-    auth: Option<String>,
-    content_type: Option<String>,
-    body: &[u8],
-) -> Result<Answer> {
-    if !authorized(server, auth) {
-        return Ok(unauthorized());
-    }
-    let extension = match content_type.as_deref() {
-        Some("image/jpeg") => "jpg",
-        Some("image/png") => "png",
-        _ => {
-            return Ok((
-                StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                json!({"error": "Send the photo as image/jpeg or image/png"}),
-            ))
-        }
-    };
-    let path = data::store_photo(&server.dirs, body, extension)?;
-    let answer = receipt_status(server, &path)?;
-    if answer["status"] == "pending" {
-        // A repeated upload of a pending photo queues it twice; the worker skips the second.
-        server.queue.send(path)?;
-        return Ok((StatusCode::ACCEPTED, answer));
-    }
-    Ok((StatusCode::OK, answer))
-}
-
-fn status(server: &Server, auth: Option<String>, id: &str) -> Result<Answer> {
-    if !authorized(server, auth) {
-        return Ok(unauthorized());
-    }
-    match data::find_photo(&server.dirs, id) {
-        Some(path) => Ok((StatusCode::OK, receipt_status(server, &path)?)),
-        None => Ok((StatusCode::NOT_FOUND, json!({"error": "Unknown receipt"}))),
-    }
-}
-
-/// The ID is the photo's content hash, so the app can resend a photo without creating a copy.
-fn receipt_status(server: &Server, path: &Path) -> Result<Value> {
-    let id = data::photo_id(path);
-    Ok(match data::receipt_state(&server.dirs, path)? {
-        ReceiptState::Read(summary) => {
-            let mut value = serde_json::to_value(summary)?;
-            value["id"] = json!(id);
-            value
-        }
-        ReceiptState::Pending => json!({"id": id, "status": "pending"}),
     })
 }
 
@@ -224,32 +161,12 @@ fn read_photos(dirs: &Dirs, mut ocr: Option<Ocr>, jobs: mpsc::Receiver<PathBuf>)
     }
 }
 
-fn authorized(server: &Server, auth: Option<String>) -> bool {
-    let expected = format!("Bearer {}", server.token);
-    let given = auth.unwrap_or_default();
-    // Look at every byte, so the response time doesn't tell how much of a guess was right.
+/// Compares every byte, so the response time doesn't tell how much of a guess was right.
+fn same_secret(given: &str, expected: &str) -> bool {
     given.len() == expected.len()
         && given
             .bytes()
             .zip(expected.bytes())
             .fold(0, |diff, (a, b)| diff | (a ^ b))
             == 0
-}
-
-fn unauthorized() -> Answer {
-    (
-        StatusCode::UNAUTHORIZED,
-        json!({"error": "Wrong or missing token"}),
-    )
-}
-
-fn respond(answer: Result<Answer>) -> Response {
-    let (status, body) = answer.unwrap_or_else(|e| {
-        eprintln!("Error: {e:#}");
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({"error": e.to_string()}),
-        )
-    });
-    warp::reply::with_status(warp::reply::json(&body), status).into_response()
 }

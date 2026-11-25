@@ -1,14 +1,13 @@
 //! Command line: turns arguments into calls to spenben-core and prints the results.
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use chrono::NaiveDate;
 use clap::Parser;
+use qrcode::render::unicode::Dense1x2;
 use spenben_core::report::{self, Aggregate, Filter, GroupConfig};
 use spenben_core::{data, export, import, Dirs};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use tokio::runtime::Runtime;
-use warp::Filter as _;
 
 #[derive(Parser)]
 enum Command {
@@ -87,8 +86,6 @@ struct SpendingArgs {
     /// Last day, YYYY-MM-DD
     #[arg(long)]
     to: Option<NaiveDate>,
-    #[arg(short = 's', long)]
-    graph: bool,
     #[arg(short, long)]
     output: Option<PathBuf>,
 }
@@ -103,8 +100,6 @@ struct ReportArgs {
     /// Input CSV specification
     #[arg(short = 'i', long, alias = "ff")]
     file_format: PathBuf,
-    #[arg(short = 's', long)]
-    graph: bool,
     #[arg(short, long)]
     output: Option<PathBuf>,
 }
@@ -115,7 +110,7 @@ fn main() -> Result<()> {
             let format = import::load_format(&args.file_format)?;
             let groups = load_groups(args.groups.as_deref())?;
             let result = report::statement_file(&args.file, &format, groups)?;
-            write_report(result, args.graph, args.output)
+            write_report(result, args.output)
         }
         Command::Spending(args) => {
             let groups = load_groups(args.groups.as_deref())?;
@@ -125,8 +120,12 @@ fn main() -> Result<()> {
                 accounts: args.account,
             };
             let conn = data::open_db(&args.dirs.into())?;
-            let result = report::spending(&conn, groups, &filter)?;
-            write_report(result, args.graph, args.output)
+            let Some(result) = report::spending(&conn, groups, &filter)? else {
+                bail!(
+                    "No spending in the database for these options; run `spenben rebuild` first?"
+                );
+            };
+            write_report(result, args.output)
         }
         Command::Rebuild { dirs, reread } => {
             print_rebuilt(&data::rebuild(&dirs.into(), reread)?);
@@ -155,7 +154,21 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Serve { listen, dirs } => spenben_server::serve(dirs.into(), listen),
-        Command::Pair { url, dirs } => spenben_server::pair(&dirs.into(), &url),
+        Command::Pair { url, dirs } => {
+            let code = spenben_server::pairing_code(&dirs.into(), &url)?;
+            let qr = qrcode::QrCode::new(code)
+                .map_err(|e| anyhow::anyhow!("QR code: {e}"))?
+                .render::<Dense1x2>()
+                // Inverted, because terminals mostly show light text on dark.
+                .dark_color(Dense1x2::Light)
+                .light_color(Dense1x2::Dark)
+                .build();
+            println!("{qr}");
+            println!(
+                "In the app: Server > Scan QR code. The code holds the token, so don't share it."
+            );
+            Ok(())
+        }
     }
 }
 
@@ -197,7 +210,7 @@ fn print_rebuilt(rebuilt: &data::Rebuilt) {
     }
 }
 
-fn write_report(result: Aggregate, graph: bool, output: Option<PathBuf>) -> Result<()> {
+fn write_report(result: Aggregate, output: Option<PathBuf>) -> Result<()> {
     for party in &result.parties_without_group {
         eprintln!("No group mapping found for '{party}'");
     }
@@ -206,9 +219,6 @@ fn write_report(result: Aggregate, graph: bool, output: Option<PathBuf>) -> Resu
         for name in &result.items_without_group {
             eprintln!("  {name}");
         }
-    }
-    if graph {
-        return show_graph(result);
     }
     println!(
         "Summary of spending and revenue from {} to {} ({} days)",
@@ -237,23 +247,4 @@ fn write_report(result: Aggregate, graph: bool, output: Option<PathBuf>) -> Resu
         export::xlsx(&result)?,
     )?;
     Ok(())
-}
-
-fn show_graph(result: Aggregate) -> Result<()> {
-    let rt = Runtime::new()?;
-    let mut rng = oorandom::Rand64::new(std::time::UNIX_EPOCH.elapsed()?.as_nanos());
-    let prefix = rng.rand_u64().to_string();
-    println!("Hosting web server on http://127.0.0.1:3030/{}/", prefix);
-    rt.block_on(async {
-        let data = serde_json::to_string(&result)?;
-        let data = warp::path!("data.json").map(move || data.clone());
-        let html = warp::path::end().map(|| warp::reply::html(include_str!("../res/index.html")));
-        let content = warp::path(prefix).and(html.or(data));
-        let pure_css = warp::path!("pure-min.css").map(|| include_str!("../res/pure-min.css"));
-        let chart_js = warp::path!("chart.js").map(|| include_str!("../res/chart.js"));
-        warp::serve(content.or(pure_css).or(chart_js))
-            .run(([127, 0, 0, 1], 3030))
-            .await;
-        Ok::<(), anyhow::Error>(())
-    })
 }
