@@ -2327,28 +2327,51 @@ dependencies = [
 name = "spenben"
 version = "0.1.0"
 dependencies = [
- "ahash",
  "anyhow",
  "chrono",
  "clap",
+ "oorandom",
+ "serde_json",
+ "spenben-core",
+ "spenben-server",
+ "tokio",
+ "warp",
+]
+
+[[package]]
+name = "spenben-core"
+version = "0.1.0"
+dependencies = [
+ "ahash",
+ "anyhow",
+ "chrono",
  "csv",
  "encoding_rs",
  "num-format",
- "oorandom",
  "ordered-float",
- "pem",
- "qrcode",
- "rcgen",
  "receipt",
  "regex",
  "rusqlite",
  "rust_xlsxwriter",
  "serde",
- "serde_json",
  "sha2",
  "tempfile",
- "tokio",
  "toml",
+]
+
+[[package]]
+name = "spenben-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "pem",
+ "qrcode",
+ "rcgen",
+ "receipt",
+ "serde_json",
+ "sha2",
+ "spenben-core",
+ "tokio",
  "warp",
 ]
 

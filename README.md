@@ -12,6 +12,18 @@ My solution: Don't import into a custom format! Instead, just always parse the s
   * I will never have to edit imported data, as all my category-assignment will be done for *all* statements.
   * Is this going to be slow? Are you kidding me, unless you got billions of statements, you won't even notice it!
 
+## Code layout
+
+| Crate | Role |
+|---|---|
+| `crates/receipt` | reads receipt photos: OCR and shop formats |
+| `crates/core` | all program logic; prints nothing and knows nothing of HTTP |
+| `crates/server` | web pages, app API, login: translates HTTP to core calls |
+| `crates/spenben` | the `spenben` command: translates arguments to core calls and prints results |
+
+A crate only uses the ones above it in this table. Logic in a server handler or a command
+belongs in `core`.
+
 ## Receipts (Kundenbeleg / Einkaufszettel)
 
 The `receipt` crate reads phone photos of shop receipts with the PaddleOCR PP-OCRv6 models,

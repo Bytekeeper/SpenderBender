@@ -1,0 +1,16 @@
+[package]
+name = "spenben-server"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+anyhow = { workspace = true }
+pem = "4"
+qrcode = { version = "0.15", default-features = false }
+rcgen = "0.14"
+receipt = { version = "0.1.0", path = "../receipt" }
+serde_json = "1"
+sha2 = "0.11.1"
+spenben-core = { version = "0.1.0", path = "../core" }
+tokio = { version = "1", features = ["full"] }
+warp = { version = "0.3", features = ["tls"] }

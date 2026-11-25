@@ -1,0 +1,11 @@
+//! The program logic. It prints nothing and knows nothing of HTTP: the command line
+//! (crates/spenben) and the server (crates/server) only translate to and from these calls.
+
+pub mod data;
+pub mod db;
+pub mod export;
+pub mod import;
+pub mod link;
+pub mod report;
+
+pub use data::Dirs;

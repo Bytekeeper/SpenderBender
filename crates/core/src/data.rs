@@ -11,29 +11,40 @@
 //!   links.toml                     corrections for linking receipts to bank lines (source)
 //! ```
 
-use crate::{db, import, link, ImportConfig};
+use crate::import::{import, ImportConfig};
+use crate::{db, link};
 use anyhow::{bail, Context, Result};
 use chrono::NaiveDate;
 use receipt::{Ocr, Receipt, ShopFormat};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 const DB_FILE: &str = "spenben.sqlite";
 const PHOTO_EXTENSIONS: [&str; 3] = ["jpg", "jpeg", "png"];
 
-#[derive(clap::Args, Clone)]
+#[derive(Clone)]
 pub struct Dirs {
-    /// Data folder with receipts/, statements/ and the database
-    #[arg(long, default_value = "data")]
+    /// Data folder with receipts/, statements/ and the database.
     pub data: PathBuf,
-    /// Folder with the bank formats and receipts/ shop formats
-    #[arg(long, default_value = "formats")]
+    /// Folder with the bank formats and receipts/ shop formats.
     pub formats: PathBuf,
-    /// Folder with the OCR model files
-    #[arg(long, default_value = "models")]
+    /// Folder with the OCR model files.
     pub models: PathBuf,
+}
+
+pub struct Rebuilt {
+    /// Number of receipts per status: ok, unbalanced, unparsed.
+    pub receipts: BTreeMap<String, usize>,
+    pub statement_lines: usize,
+    pub links: link::LinkSummary,
+}
+
+pub enum ReceiptState {
+    /// Stored, but not read yet.
+    Pending,
+    Read(db::ReceiptSummary),
 }
 
 pub struct StoredReceipt {
@@ -60,7 +71,7 @@ struct AccountConfig {
 }
 
 /// Recreates the database from the data folder.
-pub fn rebuild(dirs: &Dirs, reread: bool) -> Result<()> {
+pub fn rebuild(dirs: &Dirs, reread: bool) -> Result<Rebuilt> {
     std::fs::create_dir_all(&dirs.data)?;
     let tmp = dirs.data.join(format!("{DB_FILE}.tmp"));
     if tmp.exists() {
@@ -71,7 +82,7 @@ pub fn rebuild(dirs: &Dirs, reread: bool) -> Result<()> {
 
     let formats = receipt::load_formats(&dirs.formats.join("receipts"))?;
     let mut ocr = None;
-    let mut status_counts: HashMap<String, usize> = HashMap::new();
+    let mut status_counts = BTreeMap::new();
     for photo in list_files(&dirs.data.join("receipts"), &PHOTO_EXTENSIONS)? {
         let stored = read_photo(&photo, &formats, &dirs.models, &mut ocr, reread)?;
         let status = match &stored.parsed {
@@ -113,31 +124,11 @@ pub fn rebuild(dirs: &Dirs, reread: bool) -> Result<()> {
     tx.commit()?;
     drop(conn);
     std::fs::rename(&tmp, dirs.data.join(DB_FILE))?;
-    println!("Receipts: {status_counts:?}, statement lines: {statement_count}");
-    println!(
-        "Receipts linked to bank lines: {} automatically, {} by links.toml",
-        links.automatic, links.manual
-    );
-    println!("Cash withdrawals: {}", links.cash_withdrawals);
-    if links.uncovered_cash_cents != 0 {
-        println!(
-            "Cash receipts no withdrawal paid for: {:.2}",
-            links.uncovered_cash_cents as f64 / 100.0
-        );
-    }
-    if !links.missing.is_empty() {
-        println!("Card receipts without a bank line (fix in links.toml):");
-        for r in &links.missing {
-            let id = &r.photo[..r.photo.len().min(12)];
-            println!(
-                "  {id} {} {} {:.2}",
-                r.date,
-                r.shop,
-                r.total_cents as f64 / 100.0
-            );
-        }
-    }
-    Ok(())
+    Ok(Rebuilt {
+        receipts: status_counts,
+        statement_lines: statement_count,
+        links,
+    })
 }
 
 /// Stores a photo under its content hash and returns its path. Storing the same photo twice
@@ -169,6 +160,35 @@ pub fn process_photo(dirs: &Dirs, ocr: &mut Option<Ocr>, path: &Path) -> Result<
     let stored = read_photo(path, &formats, &dirs.models, ocr, false)?;
     db::put_receipt(&open_db(dirs)?, &stored)?;
     Ok(stored)
+}
+
+/// Reads a stored photo unless it is in the database already, e.g. because it was sent twice.
+pub fn process_if_new(
+    dirs: &Dirs,
+    ocr: &mut Option<Ocr>,
+    path: &Path,
+) -> Result<Option<StoredReceipt>> {
+    if db::receipt_summary(&open_db(dirs)?, &file_name(path))?.is_some() {
+        return Ok(None);
+    }
+    process_photo(dirs, ocr, path).map(Some)
+}
+
+/// The ID the app knows a photo by: its content hash.
+pub fn photo_id(path: &Path) -> String {
+    path.file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
+pub fn receipt_state(dirs: &Dirs, path: &Path) -> Result<ReceiptState> {
+    Ok(
+        match db::receipt_summary(&open_db(dirs)?, &file_name(path))? {
+            Some(summary) => ReceiptState::Read(summary),
+            None => ReceiptState::Pending,
+        },
+    )
 }
 
 /// Finds a stored photo by its content hash.

@@ -8,13 +8,13 @@
 //! The server speaks HTTPS with its own certificate. Home servers rarely have a domain name,
 //! so no certificate authority can sign it; the app pins the certificate's hash instead.
 
-use crate::data::{self, Dirs};
-use crate::db;
 use anyhow::{bail, Result};
 use qrcode::render::unicode::Dense1x2;
 use receipt::Ocr;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use spenben_core::data::{self, ReceiptState};
+use spenben_core::Dirs;
 use std::io::Write;
 use std::net::SocketAddr;
 use std::os::unix::fs::OpenOptionsExt;
@@ -192,27 +192,23 @@ fn status(server: &Server, auth: Option<String>, id: &str) -> Result<Answer> {
 
 /// The ID is the photo's content hash, so the app can resend a photo without creating a copy.
 fn receipt_status(server: &Server, path: &Path) -> Result<Value> {
-    let id = path.file_stem().unwrap_or_default().to_string_lossy();
-    let summary = db::receipt_summary(&data::open_db(&server.dirs)?, &data::file_name(path))?;
-    Ok(match summary {
-        Some(summary) => {
+    let id = data::photo_id(path);
+    Ok(match data::receipt_state(&server.dirs, path)? {
+        ReceiptState::Read(summary) => {
             let mut value = serde_json::to_value(summary)?;
             value["id"] = json!(id);
             value
         }
-        None => json!({"id": id, "status": "pending"}),
+        ReceiptState::Pending => json!({"id": id, "status": "pending"}),
     })
 }
 
 fn read_photos(dirs: &Dirs, mut ocr: Option<Ocr>, jobs: mpsc::Receiver<PathBuf>) {
     for path in jobs {
         let name = data::file_name(&path);
-        let done = data::open_db(dirs).and_then(|conn| db::receipt_summary(&conn, &name));
-        if matches!(done, Ok(Some(_))) {
-            continue;
-        }
-        match data::process_photo(dirs, &mut ocr, &path) {
-            Ok(stored) => match stored.parsed {
+        match data::process_if_new(dirs, &mut ocr, &path) {
+            Ok(None) => {}
+            Ok(Some(stored)) => match stored.parsed {
                 Ok(r) => println!(
                     "{name}: {} {:?}, {} items, balanced: {}",
                     r.shop,

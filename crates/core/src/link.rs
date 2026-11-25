@@ -76,6 +76,8 @@ pub struct LinkSummary {
     pub uncovered_cash_cents: i64,
     /// Card receipts old enough that their bank line should be imported already.
     pub missing: Vec<Unlinked>,
+    /// Entries of links.toml that match nothing.
+    pub unmatched_overrides: Vec<String>,
 }
 
 /// Gives each receipt the unused bank line with the same amount and shop that was booked
@@ -118,6 +120,7 @@ pub fn link_all(
     let lines = load_lines(conn)?;
     let mut used = HashSet::new();
     let mut manual = Vec::new();
+    let mut unmatched_overrides = Vec::new();
     for wanted in &overrides.link {
         let receipt = find_receipt(&receipts, &wanted.receipt);
         let line = lines.iter().find(|l| {
@@ -131,10 +134,10 @@ pub fn link_all(
                 used.insert(line.id);
                 manual.push((receipt.id, line.id));
             }
-            _ => eprintln!(
-                "links.toml: no receipt '{}' or no unused bank line {} {} {} found",
+            _ => unmatched_overrides.push(format!(
+                "no receipt '{}' or no unused bank line {} {} {} found",
                 wanted.receipt, wanted.account, wanted.date, wanted.cents
-            ),
+            )),
         }
     }
 
@@ -221,6 +224,7 @@ pub fn link_all(
         cash_withdrawals: withdrawals.len(),
         uncovered_cash_cents,
         missing,
+        unmatched_overrides,
     })
 }
 
