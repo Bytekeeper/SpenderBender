@@ -115,6 +115,7 @@ impl Ocr {
             .map(|(corners, tilt)| (bounds(corners, straight.width(), straight.height()), *tilt))
             .filter(|((x0, y0, x1, y1), _)| x1 > x0 && y1 > y0)
             .unzip();
+        let (regions, tilts) = split_stacked_lines(regions, tilts);
         // Recognition takes most of the time, and the text boxes are independent.
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
         let chunk_size = regions.len().div_ceil(threads).max(1);
@@ -388,6 +389,34 @@ fn text_angle(boxes: &[Corners]) -> f32 {
     sy.atan2(sx) / 2.0
 }
 
+/// A text box as left, top, right and bottom edge.
+type Region = (u32, u32, u32, u32);
+
+/// Detection merges short lines lying above each other into one tall box, e.g. a column of
+/// prices at a bend of the paper. Such narrow boxes are cut into line-high slices. Wide boxes
+/// are tall when a long line is tilted, and stay whole.
+fn split_stacked_lines(regions: Vec<Region>, tilts: Vec<f32>) -> (Vec<Region>, Vec<f32>) {
+    let mut heights: Vec<u32> = regions.iter().map(|r| r.3 - r.1).collect();
+    heights.sort();
+    let Some(&line) = heights.get(heights.len() / 2) else {
+        return (regions, tilts);
+    };
+    let mut boxes = (Vec::new(), Vec::new());
+    for (r, tilt) in regions.into_iter().zip(tilts) {
+        let narrow = r.2 - r.0 < 4 * line;
+        let lines = ((r.3 - r.1) as f32 / line as f32).round() as u32;
+        let lines = if narrow { lines.max(1) } else { 1 };
+        let height = (r.3 - r.1) / lines;
+        for i in 0..lines {
+            boxes
+                .0
+                .push((r.0, r.1 + i * height, r.2, r.1 + (i + 1) * height));
+            boxes.1.push(tilt);
+        }
+    }
+    boxes
+}
+
 /// The boxes of the receipt: across the text direction, the stretch that many boxes cover.
 /// Other text in the photo, e.g. on a keyboard beside it, covers its place with few boxes.
 fn receipt_column(boxes: Vec<Corners>, angle: f32) -> Vec<Corners> {
@@ -539,6 +568,24 @@ mod tests {
         assert!((text_angle(&boxes).to_degrees().abs() - 90.0).abs() < 0.5);
         let tilted = [line_box(7.0, 600.0, 40.0), line_box(187.0, 300.0, 40.0)];
         assert!((text_angle(&tilted).to_degrees() - 7.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn splits_narrow_boxes_over_several_lines() {
+        let line = (0, 0, 300, 40);
+        let regions = vec![line, line, line, (900, 0, 1000, 120), (0, 100, 900, 180)];
+        let (split, tilts) = split_stacked_lines(regions, vec![0.0; 5]);
+        assert_eq!(
+            split[3..6],
+            [
+                (900, 0, 1000, 40),
+                (900, 40, 1000, 80),
+                (900, 80, 1000, 120)
+            ]
+        );
+        // A long tilted line is as tall, but wide.
+        assert_eq!(split[6], (0, 100, 900, 180));
+        assert_eq!(tilts.len(), 7);
     }
 
     #[test]
