@@ -22,6 +22,10 @@ pub struct ShopFormat {
     /// `price` that OCR moved there from the item line.
     #[serde(with = "serde_regex", default)]
     pub sub_line: Option<Regex>,
+    /// Matches a line of the tax summary; needs the named groups `class`, `net` and `tax`. The
+    /// item pattern then names the tax class of an item with the group `tax`.
+    #[serde(with = "serde_regex", default)]
+    pub tax_class: Option<Regex>,
     /// Matches the total line; needs the named group `price`. Item lines after it are ignored.
     #[serde(with = "serde_regex")]
     pub total: Regex,
@@ -57,6 +61,8 @@ pub struct Item {
     pub article: Option<String>,
     pub name: String,
     pub cents: i64,
+    /// The letter of the tax class printed after the price, e.g. 'A' for 7 %.
+    pub tax_class: Option<char>,
 }
 
 #[derive(Debug)]
@@ -67,6 +73,8 @@ pub struct Receipt {
     pub payment: Payment,
     pub items: Vec<Item>,
     pub total_cents: Option<i64>,
+    /// Gross amount per tax class from the tax summary, if the shop prints one.
+    pub tax_classes: Vec<(char, i64)>,
 }
 
 impl Receipt {
@@ -77,6 +85,23 @@ impl Receipt {
     /// The items add up to the printed total, which makes OCR errors in prices unlikely.
     pub fn is_balanced(&self) -> bool {
         self.total_cents == Some(self.items_cents())
+    }
+
+    /// The tax classes whose items add up to the gross amount the tax summary prints.
+    fn balanced_tax_classes(&self) -> Vec<char> {
+        self.tax_classes
+            .iter()
+            .filter(|&&(class, cents)| {
+                let items: i64 = self
+                    .items
+                    .iter()
+                    .filter(|i| i.tax_class == Some(class))
+                    .map(|i| i.cents)
+                    .sum();
+                items == cents
+            })
+            .map(|&(class, _)| class)
+            .collect()
     }
 }
 
@@ -112,12 +137,15 @@ pub fn read_receipt(
     formats: &[ShopFormat],
 ) -> Result<(String, Result<Receipt>)> {
     let reading = ocr.read(photo)?;
-    let first = parse(&reading.text, formats);
-    if first.as_ref().is_ok_and(Receipt::is_balanced) {
-        return Ok((reading.text, first));
+    let mut first = (reading.text.clone(), parse(&reading.text, formats));
+    if first.1.as_ref().is_ok_and(Receipt::is_balanced) {
+        return Ok(first);
     }
     if let Some((text, receipt)) = balancing_alternative(&reading, formats) {
-        return Ok((text, Ok(receipt)));
+        if receipt.is_balanced() {
+            return Ok((text, Ok(receipt)));
+        }
+        first = (text, Ok(receipt));
     }
     // Straightening can't tell up from down, and phones lying flat often store the wrong rotation.
     let flipped = ocr.read(&imageops::rotate180(photo))?;
@@ -125,24 +153,40 @@ pub fn read_receipt(
         return Ok((text, Ok(receipt)));
     }
     match parse(&flipped.text, formats) {
-        Ok(receipt) if receipt.is_balanced() || first.is_err() => Ok((flipped.text, Ok(receipt))),
-        _ => Ok((reading.text, first)),
+        Ok(receipt) if receipt.is_balanced() || first.1.is_err() => Ok((flipped.text, Ok(receipt))),
+        _ => Ok(first),
     }
 }
 
 /// OCR loses faint minus signs of refunds and misreads single digits. An alternative reading,
 /// with one such change the model saw some chance for, is taken only if that alone makes the
-/// items add up, and no other alternative does the same.
+/// items add up, and no other alternative does the same. Failing that, one that alone makes
+/// another tax class add up, while all that did still do: a receipt may also miss a line.
 pub fn balancing_alternative(
     reading: &Reading,
     formats: &[ShopFormat],
 ) -> Option<(String, Receipt)> {
-    let mut balanced = reading.alternatives.iter().filter_map(|text| {
-        let receipt = parse(text, formats).ok().filter(Receipt::is_balanced)?;
-        Some((text.clone(), receipt))
-    });
-    let found = balanced.next()?;
-    balanced.next().is_none().then_some(found)
+    let only = |mut found: Vec<(String, Receipt)>| (found.len() == 1).then(|| found.remove(0));
+    let parsed: Vec<(String, Receipt)> = reading
+        .alternatives
+        .iter()
+        .filter_map(|text| Some((text.clone(), parse(text, formats).ok()?)))
+        .collect();
+    let (balanced, partly): (Vec<_>, Vec<_>) =
+        parsed.into_iter().partition(|(_, r)| r.is_balanced());
+    if !balanced.is_empty() {
+        return only(balanced);
+    }
+    let before = parse(&reading.text, formats).ok()?.balanced_tax_classes();
+    only(
+        partly
+            .into_iter()
+            .filter(|(_, r)| {
+                let after = r.balanced_tax_classes();
+                after.len() > before.len() && before.iter().all(|c| after.contains(c))
+            })
+            .collect(),
+    )
 }
 
 pub fn parse(text: &str, formats: &[ShopFormat]) -> Result<Receipt> {
@@ -165,6 +209,7 @@ pub fn parse(text: &str, formats: &[ShopFormat]) -> Result<Receipt> {
         payment,
         items: Vec::new(),
         total_cents: None,
+        tax_classes: Vec::new(),
     };
     for line in text.lines().map(str::trim) {
         if receipt.date.is_none()
@@ -177,6 +222,13 @@ pub fn parse(text: &str, formats: &[ShopFormat]) -> Result<Receipt> {
         {
             receipt.time = NaiveTime::parse_from_str(&c["time"], "%H:%M").ok();
         }
+        if let Some(c) = format.tax_class.as_ref().and_then(|r| r.captures(line))
+            && let Some(class) = c["class"].chars().next()
+        {
+            receipt
+                .tax_classes
+                .push((class, parse_cents(&c["net"]) + parse_cents(&c["tax"])));
+        }
         if receipt.total_cents.is_some() {
             continue;
         }
@@ -187,6 +239,7 @@ pub fn parse(text: &str, formats: &[ShopFormat]) -> Result<Receipt> {
                 article: c.name("article").map(|a| a.as_str().to_string()),
                 name: c["name"].trim().to_string(),
                 cents: parse_cents(&c["price"]),
+                tax_class: tax_class(&c),
             });
         }
     }
@@ -203,9 +256,10 @@ pub fn parse(text: &str, formats: &[ShopFormat]) -> Result<Receipt> {
 fn pair_by_order(text: &str, format: &ShopFormat) -> Option<Vec<Item>> {
     // A line with only a price, maybe after a stray character and before a tax class.
     let price_only =
-        Regex::new(r"^\S?\s*(?P<price>-?\d+[,.‚]{1,2} ?\d\d-?)(\s*\S){0,2}$").expect("valid regex");
+        Regex::new(r"^\S?\s*(?P<price>-?\d+[,.‚]{1,2} ?\d\d-?)(\s*(?P<tax>[AB]))?(\s*\S){0,2}$")
+            .expect("valid regex");
     let mut names: Vec<(Option<String>, String)> = Vec::new();
-    let mut prices: Vec<i64> = Vec::new();
+    let mut prices: Vec<(i64, Option<char>)> = Vec::new();
     // Names after the last price are the receipt's footer, unless a price is still unpaired.
     let mut names_before_last_price = 0;
     let mut started = false;
@@ -219,13 +273,14 @@ fn pair_by_order(text: &str, format: &ShopFormat) -> Option<Vec<Item>> {
             continue;
         }
         let price = if let Some(c) = format.sub_line.as_ref().and_then(|r| r.captures(line)) {
-            c.name("price").map(|p| p.as_str().to_string())
+            c.name("price")
+                .map(|p| (parse_cents(p.as_str()), tax_class(&c)))
         } else if let Some(c) = item {
             let article = c.name("article").map(|a| a.as_str().to_string());
             names.push((article, c["name"].trim().to_string()));
-            Some(c["price"].to_string())
+            Some((parse_cents(&c["price"]), tax_class(&c)))
         } else if let Some(c) = price_only.captures(line) {
-            Some(c["price"].to_string())
+            Some((parse_cents(&c["price"]), tax_class(&c)))
         } else {
             // Lines like "1" or "0" are OCR noise from the price column, not names.
             if line.chars().filter(|c| c.is_alphabetic()).count() >= 3 {
@@ -241,7 +296,7 @@ fn pair_by_order(text: &str, format: &ShopFormat) -> Option<Vec<Item>> {
             None
         };
         if let Some(price) = price {
-            prices.push(parse_cents(&price));
+            prices.push(price);
             names_before_last_price = names.len();
         }
     }
@@ -253,13 +308,18 @@ fn pair_by_order(text: &str, format: &ShopFormat) -> Option<Vec<Item>> {
         names
             .into_iter()
             .zip(prices)
-            .map(|((article, name), cents)| Item {
+            .map(|((article, name), (cents, tax_class))| Item {
                 article,
                 name,
                 cents,
+                tax_class,
             })
             .collect(),
     )
+}
+
+fn tax_class(captures: &regex::Captures) -> Option<char> {
+    captures.name("tax")?.as_str().chars().next()
 }
 
 /// Expects exactly two decimals, which the format regexes enforce. Some shops print a
@@ -300,6 +360,7 @@ mod tests {
             article: article.map(str::to_string),
             name: name.to_string(),
             cents,
+            tax_class: None,
         }
     }
 
@@ -408,6 +469,33 @@ Geg. VISA EUR 27,35
         assert!(balancing_alternative(&reading, &formats).is_none());
     }
 
+    /// A misread price in tax class A on a receipt that also lost a line in class B: the
+    /// receipt can't add up, but class A can.
+    #[test]
+    fn takes_an_alternative_that_alone_balances_a_tax_class() {
+        let formats = load_format("aldi");
+        let receipt = |milk: &str, bread: &str| {
+            format!(
+                "ALDI SUD\n1 Milch {milk} A\n2 Brot {bread} A\n3 Saft 2,00 B\nBetrag 6,49 EUR\n\
+                 A 07,0% Netto 3,26 MwSt 0,23\nB 19,0% Netto 2,52 MwSt 0,48\n"
+            )
+        };
+        let reading = Reading {
+            text: receipt("2,99", "1,00"),
+            alternatives: vec![receipt("2,49", "1,00"), receipt("2,99", "1,40")],
+        };
+        let (text, fixed) = balancing_alternative(&reading, &formats).unwrap();
+        assert_eq!(text, reading.alternatives[0]);
+        assert_eq!(fixed.items[0].cents, 249);
+
+        // Two changes would each balance class A, so neither is chosen.
+        let reading = Reading {
+            text: receipt("2,99", "1,00"),
+            alternatives: vec![receipt("2,49", "1,00"), receipt("2,99", "0,50")],
+        };
+        assert!(balancing_alternative(&reading, &formats).is_none());
+    }
+
     /// Real Aldi OCR lines: a refund lost its minus to the stray-character rule, and "1,69A".
     #[test]
     fn parses_aldi_refund_and_glued_tax_class() {
@@ -421,11 +509,17 @@ Betreg 7,24 EUR
         let receipt = parse(text, &load_format("aldi")).unwrap();
         assert_eq!(
             receipt.items[1],
-            item(Some("218609"), "Soda Star Leerzy", -1400)
+            Item {
+                tax_class: Some('B'),
+                ..item(Some("218609"), "Soda Star Leerzy", -1400)
+            }
         );
         assert_eq!(
             receipt.items[2],
-            item(Some("545518"), "Bri. Burger Lauge", 169)
+            Item {
+                tax_class: Some('A'),
+                ..item(Some("545518"), "Bri. Burger Lauge", 169)
+            }
         );
         assert!(receipt.is_balanced());
     }
@@ -550,12 +644,19 @@ B 19,0% Netto 5,19 MwSt 0.99
         assert_eq!(receipt.items.len(), 18);
         assert_eq!(
             receipt.items[0],
-            item(Some("191682"), "Pommes Frites 1kg", 159)
+            Item {
+                tax_class: Some('A'),
+                ..item(Some("191682"), "Pommes Frites 1kg", 159)
+            }
         );
         assert_eq!(
             receipt.items[8],
-            item(Some("540971"), "Bio NL Käsestücke", 229)
+            Item {
+                tax_class: Some('A'),
+                ..item(Some("540971"), "Bio NL Käsestücke", 229)
+            }
         );
         assert!(receipt.is_balanced());
+        assert_eq!(receipt.balanced_tax_classes(), ['A', 'B']);
     }
 }
