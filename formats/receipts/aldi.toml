@@ -5,11 +5,13 @@ detect = '(?i)\bALD[IT1]\b'
 # character before the price, "‚" for the comma, and a wrong or missing tax letter.
 # Goods sold by weight and the deposit return have no article number. OCR also puts a
 # space or a second dot into the price ("-14. 00", "19,.55"), or doubles the tax letter.
-item = '^(?:(?P<article>\d\S*)\s+)?(?P<name>.+?)\s+[^\d\s-]?(?P<price>-?\d+[,.‚]{1,2} ?\d\d-?)(\s*(?P<tax>[AB]))?(\s*\S){0,2}$'
+# A name has at least two letters, so the count line "6 × 0,25" above a deposit isn't an item.
+item = '^(?:(?P<article>\d\S*)\s+)?(?P<name>.*?\pL.*?\pL.*?)\s+[^\d\s-]?(?P<price>-?\d+[,.‚]{1,2} ?\d\d-?)(\s*(?P<tax>[AB]))?(\s*\S){0,2}$'
 # Weight line under goods sold by weight: "0,712 kg x 1,99 EUR/kg"; its price is usually on the line above.
 sub_line = '(?i)EUR/kg(\s+(?P<price>-?\d+[,.‚]{1,2} ?\d\d-?)(\s*\S){0,2})?$'
-# Card payments print "Betrag" (OCR: "Betreg"); the letter-spaced "S u m m e" often has its price on the next line.
-total = '(?i)^(Betr.g|S\s*u\s*m\s*m\s*e)\D*(?P<price>\d+[,.]\d\d)'
+# Card payments print "Betrag" (OCR: "Betreg"); the letter-spaced "S u m m e" often has its price
+# on the next line, and OCR may move its "e" to a line of its own.
+total = '(?i)^(Betr.g|S\s*u\s*m\s*m(\s*e)?)\D*(?P<price>\d+[,.]\d\d)'
 # Tax summary per class: "A 07,0% Netto 63,35 MwSt 4,43"; OCR reads "MwSt" as "MW5T" and the like.
 tax_class = '^(?P<class>[AB])\s+\S+\s+Netto\s+(?P<net>\d+[,.]\d\d)\s+\S+\s+(?P<tax>\d+[,.]\d\d)$'
 date = '(?P<date>\d\d\.\d\d\.\d{4})'
