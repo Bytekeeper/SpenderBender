@@ -116,6 +116,7 @@ impl Ocr {
             .filter(|((x0, y0, x1, y1), _)| x1 > x0 && y1 > y0)
             .unzip();
         let (regions, tilts) = split_stacked_lines(regions, tilts);
+        let (regions, tilts) = join_split_prices(regions, tilts, straight.width());
         // Recognition takes most of the time, and the text boxes are independent.
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
         let chunk_size = regions.len().div_ceil(threads).max(1);
@@ -417,6 +418,49 @@ fn split_stacked_lines(regions: Vec<Region>, tilts: Vec<f32>) -> (Vec<Region>, V
     boxes
 }
 
+/// Detection splits a blurry price at its comma, e.g. "0" and ",49". Two small boxes side by
+/// side on one line, in the right half where prices are, are read as one. Each box joins at
+/// most once, so a joined box can't grow over neighboring lines.
+fn join_split_prices(regions: Vec<Region>, tilts: Vec<f32>, width: u32) -> (Vec<Region>, Vec<f32>) {
+    let mut heights: Vec<u32> = regions.iter().map(|r| r.3 - r.1).collect();
+    heights.sort();
+    let Some(&line) = heights.get(heights.len() / 2) else {
+        return (regions, tilts);
+    };
+    let small = |r: &Region| r.0 > width / 2 && r.2 - r.0 < 2 * line;
+    let mut order: Vec<usize> = (0..regions.len()).collect();
+    order.sort_by_key(|&i| regions[i].0);
+    let mut used = vec![false; regions.len()];
+    let mut out = (Vec::new(), Vec::new());
+    for (n, &i) in order.iter().enumerate() {
+        if used[i] {
+            continue;
+        }
+        used[i] = true;
+        let a = regions[i];
+        let partner = order[n + 1..].iter().copied().find(|&j| {
+            let b = regions[j];
+            let shared = a.3.min(b.3).saturating_sub(a.1.max(b.1));
+            !used[j]
+                && small(&a)
+                && small(&b)
+                && shared * 10 >= (a.3 - a.1).min(b.3 - b.1) * 6
+                && (b.0 as i64 - a.2 as i64) < line as i64 / 2
+        });
+        let joined = match partner {
+            Some(j) => {
+                used[j] = true;
+                let b = regions[j];
+                (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))
+            }
+            None => a,
+        };
+        out.0.push(joined);
+        out.1.push(tilts[i]);
+    }
+    out
+}
+
 /// The boxes of the receipt: across the text direction, the stretch that many boxes cover.
 /// Other text in the photo, e.g. on a keyboard beside it, covers its place with few boxes.
 fn receipt_column(boxes: Vec<Corners>, angle: f32) -> Vec<Corners> {
@@ -568,6 +612,30 @@ mod tests {
         assert!((text_angle(&boxes).to_degrees().abs() - 90.0).abs() < 0.5);
         let tilted = [line_box(7.0, 600.0, 40.0), line_box(187.0, 300.0, 40.0)];
         assert!((text_angle(&tilted).to_degrees() - 7.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn joins_a_price_split_at_its_comma_once() {
+        let regions = vec![
+            (100, 0, 300, 40),
+            (330, 0, 380, 40),
+            // "0" and ",49" on the right, and a tax class right after them.
+            (900, 0, 930, 40),
+            (935, 2, 990, 42),
+            (1000, 0, 1030, 40),
+            (900, 50, 990, 90),
+        ];
+        let (joined, _) = join_split_prices(regions, vec![0.0; 6], 1200);
+        assert_eq!(
+            joined,
+            [
+                (100, 0, 300, 40),
+                (330, 0, 380, 40),
+                (900, 0, 990, 42),
+                (900, 50, 990, 90),
+                (1000, 0, 1030, 40)
+            ]
+        );
     }
 
     #[test]

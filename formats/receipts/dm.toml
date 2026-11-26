@@ -1,7 +1,7 @@
 name = "dm"
 detect = '(?i)\bdm-drogerie|\bdm\.de\b'
-# Name, price, tax code (1 = 19 %, 2 = 7 %); OCR often loses the tax code.
-item = '^(?P<name>.+?)\s+(?P<price>-?\d+,\d\d-?)(\s+[12])?$'
+# Name, price, tax code (1 = 19 %, 2 = 7 %); OCR often loses the tax code or the space before it.
+item = '^(?P<name>.+?)\s+(?P<price>-?\d+,\d\d-?)\s*[12]?$'
 # The payment line repeats the total, in case OCR damages the "SUMME" line.
 total = '(?i)^(SUMME|VISA|Mastercard|Girocard|EC|BAR)\D*(?P<price>\d+,\d\d)'
 date = '(?P<date>\d\d\.\d\d\.\d{4})'
