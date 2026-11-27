@@ -1,7 +1,7 @@
 pub mod ocr;
 
 use anyhow::{Context, Result, anyhow};
-use chrono::{NaiveDate, NaiveTime};
+use chrono::{Datelike, NaiveDate, NaiveTime};
 use image::{DynamicImage, ImageDecoder, ImageReader, RgbImage, imageops};
 pub use ocr::{Ocr, Reading};
 use regex::Regex;
@@ -215,7 +215,16 @@ pub fn parse(text: &str, formats: &[ShopFormat]) -> Result<Receipt> {
         if receipt.date.is_none()
             && let Some(c) = format.date.captures(line)
         {
-            receipt.date = NaiveDate::parse_from_str(&c["date"], &format.date_format).ok();
+            receipt.date = NaiveDate::parse_from_str(&c["date"], &format.date_format)
+                .ok()
+                // "%Y" also reads a two-digit year, which some receipt lines print.
+                .and_then(|d| {
+                    if d.year() < 100 {
+                        d.with_year(d.year() + 2000)
+                    } else {
+                        Some(d)
+                    }
+                });
         }
         if receipt.time.is_none()
             && let Some(c) = format.time.as_ref().and_then(|r| r.captures(line))
@@ -522,6 +531,21 @@ Betreg 7,24 EUR
             }
         );
         assert!(receipt.is_balanced());
+    }
+
+    /// Cash receipts have only the footer date, with a two-digit year.
+    #[test]
+    fn reads_the_date_of_an_aldi_cash_receipt() {
+        let text = "\
+ALDI SUD
+202694 Fru.-Bu.-Dessert 0,59 A
+Summe 0,59
+Bar EUR 0,59
+*1234 BJ01/002/003 13.11.26 12:30
+";
+        let receipt = parse(text, &load_format("aldi")).unwrap();
+        assert_eq!(receipt.date, NaiveDate::from_ymd_opt(2026, 11, 13));
+        assert_eq!(receipt.time, NaiveTime::from_hms_opt(12, 30, 0));
     }
 
     /// Real Aldi OCR lines from a bent receipt: from the second item on, each name got the

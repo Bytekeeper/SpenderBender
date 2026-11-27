@@ -14,9 +14,9 @@ sub_line = '(?i)EUR/kg(\s+(?P<price>-?\d+[,.‚]{1,2} ?\d\d-?)(\s*\S){0,2})?$'
 total = '(?i)^(Betr.g|S\s*u\s*m\s*m(\s*e)?)\D*(?P<price>\d+[,.]\d\d)'
 # Tax summary per class: "A 07,0% Netto 63,35 MwSt 4,43"; OCR reads "MwSt" as "MW5T" and the like.
 tax_class = '^(?P<class>[AB])\s+\S+\s+Netto\s+(?P<net>\d+[,.]\d\d)\s+\S+\s+(?P<tax>\d+[,.]\d\d)$'
-date = '(?P<date>\d\d\.\d\d\.\d{4})'
+# Card payments print "26.11.2026 12:55"; every receipt ends with "… 26.11.26 12:55".
+date = '(?P<date>\d\d\.\d\d\.(20)?\d\d)\b'
 date_format = "%d.%m.%Y"
-time = '\d\d\.\d\d\.\d{4}\s+(?P<time>\d\d:\d\d)'
+time = '\d\d\.\d\d\.(20)?\d\d\s+(?P<time>\d\d:\d\d)'
 card = '(?im)^(Bezahlung\b|Kartennr)'
-# Not yet checked against a real cash receipt.
 cash = '(?im)^(Bar|Rückgeld)\b'
