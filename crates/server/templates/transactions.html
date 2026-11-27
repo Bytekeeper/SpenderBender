@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}Transactions · SpenderBender{% endblock %}
+{% block content %}
+<h1>Transactions</h1>
+
+<form class="pure-form filter" method="get" action="/transactions">
+  <label>From <input type="date" name="from" value="{{ from }}"></label>
+  <label>To <input type="date" name="to" value="{{ to }}"></label>
+  <label>Group <input type="text" name="group" value="{{ group }}"></label>
+  {% for (account, selected) in accounts %}
+  <label><input type="checkbox" name="account" value="{{ account }}"{% if *selected %} checked{% endif %}> {{ account }}</label>
+  {% endfor %}
+  <button class="pure-button" type="submit">Show</button>
+</form>
+
+{% if lines.is_empty() %}
+<p>No transactions for this selection.</p>
+{% else %}
+<div class="table">
+<table class="pure-table pure-table-horizontal">
+  <thead>
+    <tr><th>Date</th><th>Account</th><th>Party</th><th>Text</th><th>Group</th><th>Amount</th><th>Receipt</th></tr>
+  </thead>
+  <tbody>
+    {% for line in lines %}
+    <tr>
+      <td>{{ line.date }}</td><td>{{ line.account }}</td><td>{{ line.party }}</td><td>{{ line.text }}</td>
+      <td>{{ line.group }}</td><td class="amount">{{ line.amount }}</td>
+      <td>{% if let Some(receipt) = line.receipt %}<a href="/receipt/{{ receipt }}">receipt</a>{% endif %}</td>
+    </tr>
+    {% endfor %}
+    <tr class="sum"><td colspan="5">{{ lines.len() }} lines</td><td class="amount">{{ sum }}</td><td></td></tr>
+  </tbody>
+</table>
+</div>
+{% endif %}
+{% endblock %}

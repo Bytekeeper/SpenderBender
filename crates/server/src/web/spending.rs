@@ -35,8 +35,9 @@ struct SpendingPage {
 
 struct Row {
     name: String,
-    months: Vec<String>,
-    total: String,
+    /// Amount and a link to its lines, or an empty link.
+    months: Vec<(String, String)>,
+    total: (String, String),
     per_month: String,
 }
 
@@ -58,7 +59,7 @@ pub async fn page(
 }
 
 /// The filter form's fields; also returns the dates as entered, to show them again.
-fn parse_filter(query: &str) -> (Filter, String, String) {
+pub(super) fn parse_filter(query: &str) -> (Filter, String, String) {
     let mut filter = Filter::default();
     let (mut from, mut to) = (String::new(), String::new());
     for (key, value) in form_urlencoded::parse(query.as_bytes()) {
@@ -132,7 +133,7 @@ fn spending_page(server: &Shared, query: &str) -> Result<SpendingPage> {
         total: Row {
             name: String::new(),
             months: Vec::new(),
-            total: String::new(),
+            total: (String::new(), String::new()),
             per_month: String::new(),
         },
         chart: "{}".into(),
@@ -143,11 +144,32 @@ fn spending_page(server: &Shared, query: &str) -> Result<SpendingPage> {
         page.message = Some("No spending for this selection.".into());
         return Ok(page);
     };
-    fill(&mut page, &result)?;
+    fill(&mut page, &result, &filter)?;
     Ok(page)
 }
 
-fn fill(page: &mut SpendingPage, result: &Aggregate) -> Result<()> {
+/// The transactions page for one group and period, within the filter.
+fn lines_link(
+    group: &str,
+    from: Option<NaiveDate>,
+    to: Option<NaiveDate>,
+    filter: &Filter,
+) -> String {
+    let mut query = form_urlencoded::Serializer::new(String::new());
+    query.append_pair("group", group);
+    if let Some(from) = from {
+        query.append_pair("from", &from.to_string());
+    }
+    if let Some(to) = to {
+        query.append_pair("to", &to.to_string());
+    }
+    for account in &filter.accounts {
+        query.append_pair("account", account);
+    }
+    format!("/transactions?{}", query.finish())
+}
+
+fn fill(page: &mut SpendingPage, result: &Aggregate, filter: &Filter) -> Result<()> {
     let overview = Overview::new(result, CHART_GROUPS);
     page.months = overview
         .months
@@ -155,15 +177,42 @@ fn fill(page: &mut SpendingPage, result: &Aggregate) -> Result<()> {
         .map(|m| format!("{:02}/{}", m.month, m.year))
         .collect();
     page.ungrouped = result.parties_without_group.len();
-    let row = |r: &GroupRow| Row {
-        name: r.name.clone(),
-        months: r.months.iter().map(|v| euro(*v)).collect(),
-        total: euro(r.total),
-        per_month: euro(result.per_month(r.total)),
+    // A month's lines, without the days the filter leaves out.
+    let month_bounds: Vec<(Option<NaiveDate>, Option<NaiveDate>)> = overview
+        .months
+        .iter()
+        .map(|m| {
+            let first = NaiveDate::from_ymd_opt(m.year, m.month, 1);
+            let last = first
+                .and_then(|d| d.checked_add_months(chrono::Months::new(1)))
+                .and_then(|d| d.pred_opt());
+            (first.max(filter.from), last.min(filter.to).or(last))
+        })
+        .collect();
+    let row = |r: &GroupRow, linked: bool| {
+        let link = |from, to| {
+            if linked {
+                lines_link(&r.name, from, to, filter)
+            } else {
+                String::new()
+            }
+        };
+        Row {
+            name: r.name.clone(),
+            months: r
+                .months
+                .iter()
+                .zip(&month_bounds)
+                .map(|(v, (from, to))| (euro(*v), link(*from, *to)))
+                .collect(),
+            total: (euro(r.total), link(filter.from, filter.to)),
+            per_month: euro(result.per_month(r.total)),
+        }
     };
-    page.spending = overview.spending.iter().map(row).collect();
-    page.income = overview.income.iter().map(row).collect();
-    page.total = row(&overview.total);
+    page.spending = overview.spending.iter().map(|r| row(r, true)).collect();
+    page.income = overview.income.iter().map(|r| row(r, true)).collect();
+    // The total has no group to list.
+    page.total = row(&overview.total, false);
     let chart = serde_json::json!({
         "months": page.months,
         "groups": overview.chart.iter().map(|r| {

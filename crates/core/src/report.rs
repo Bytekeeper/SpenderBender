@@ -99,6 +99,15 @@ fn matchers(table: &toml::Table) -> Result<Vec<(Regex, String)>> {
     Ok(matchers)
 }
 
+/// Who was paid, or who paid.
+fn party<'r>(record: &Record<'r>) -> &'r str {
+    if record.amount < 0.0 {
+        record.party2
+    } else {
+        record.party1
+    }
+}
+
 struct Groups {
     group_matchers: Vec<(Regex, String)>,
     item_matchers: Vec<(Regex, String)>,
@@ -126,11 +135,21 @@ impl Groups {
 
     /// `item` is the name of a receipt item that replaces part of a bank line.
     fn push(&mut self, record: Record<'_>, item: Option<&str>) {
-        let party = if record.amount < 0.0 {
-            record.party2.to_string().to_lowercase()
-        } else {
-            record.party1.to_string().to_lowercase()
-        };
+        let key = &self.group(&record, item);
+        *self.stats_summary.entry(key.clone()).or_insert(0.0) += record.amount;
+        *self
+            .stats_monthly
+            .entry(record.date.into())
+            .or_default()
+            .entry(key.clone())
+            .or_insert(0.0) += record.amount;
+        self.start = self.start.min(record.date);
+        self.end = self.end.max(record.date);
+    }
+
+    /// The item's group, else the party's group, else the party itself.
+    fn group(&mut self, record: &Record<'_>, item: Option<&str>) -> String {
+        let party = party(record).to_lowercase();
         let party_group = self
             .group_matchers
             .iter()
@@ -149,16 +168,7 @@ impl Groups {
         if item_group.is_none() && party_group.is_none() {
             self.parties_without_group.insert(party.clone());
         }
-        let key = &item_group.or(party_group).unwrap_or(party);
-        *self.stats_summary.entry(key.clone()).or_insert(0.0) += record.amount;
-        *self
-            .stats_monthly
-            .entry(record.date.into())
-            .or_default()
-            .entry(key.clone())
-            .or_insert(0.0) += record.amount;
-        self.start = self.start.min(record.date);
-        self.end = self.end.max(record.date);
+        item_group.or(party_group).unwrap_or(party)
     }
 
     fn aggregate(self) -> Result<Aggregate> {
@@ -341,6 +351,48 @@ pub fn accounts_and_spending(
     })
 }
 
+/// One line of spending: a bank line, or a receipt item in place of its bank line.
+pub struct Transaction {
+    pub date: NaiveDate,
+    pub account: String,
+    /// Who was paid, or who paid.
+    pub party: String,
+    /// The bank line's description, or the item's name.
+    pub text: String,
+    pub cents: i64,
+    pub group: String,
+    /// The photo ID of the receipt the line comes from.
+    pub receipt: Option<String>,
+}
+
+/// The accounts to choose from, and the lines behind the spending report for the filter, by
+/// date. `group` limits them to one group of the report.
+pub fn accounts_and_transactions(
+    dirs: &Dirs,
+    filter: &Filter,
+    group: Option<&str>,
+) -> Result<(Vec<String>, Vec<Transaction>)> {
+    let mut groups = Groups::new(data_groups(dirs)?)?;
+    store::read(dirs, |conn| {
+        let mut lines = Vec::new();
+        for_each_line(conn, filter, |record, account, item, receipt| {
+            let line_group = groups.group(&record, item);
+            if group.is_none_or(|g| g == line_group) {
+                lines.push(Transaction {
+                    date: record.date,
+                    account: account.to_string(),
+                    party: party(&record).to_string(),
+                    text: record.description.to_string(),
+                    cents: (record.amount * 100.0).round() as i64,
+                    group: line_group,
+                    receipt: receipt.map(|photo| photo.split('.').next().unwrap_or(photo).into()),
+                });
+            }
+        })?;
+        Ok((accounts(conn)?, lines))
+    })
+}
+
 /// Accounts in the database, including "cash" for cash receipts.
 fn accounts(conn: &Connection) -> Result<Vec<String>> {
     let mut stmt = conn.prepare("select distinct account from spending order by account")?;
@@ -355,12 +407,37 @@ fn sum_spending(
     filter: &Filter,
 ) -> Result<Option<Aggregate>> {
     let mut groups = Groups::new(groups)?;
-    let mut stmt = conn
-        .prepare("select date, account, party1, party2, name, cents, receipt_id from spending")?;
-    let mut rows = stmt.query([])?;
     let mut count = 0;
+    for_each_line(conn, filter, |record, _, item, _| {
+        groups.push(record, item);
+        count += 1;
+    })?;
+    if count == 0 {
+        return Ok(None);
+    }
+    groups.aggregate().map(Some)
+}
+
+/// Calls `each` with the spending lines that pass the filter, by date, with their account,
+/// the item name if the line is a receipt item, and the receipt's photo file.
+fn for_each_line(
+    conn: &Connection,
+    filter: &Filter,
+    mut each: impl FnMut(Record, &str, Option<&str>, Option<&str>),
+) -> Result<()> {
+    let mut stmt = conn.prepare(
+        "select s.date, s.account, s.party1, s.party2, s.name, s.cents, r.photo
+         from spending s left join receipt r on r.id = s.receipt_id
+         order by s.date",
+    )?;
+    let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
-        let date: NaiveDate = row.get::<_, String>(0)?.parse()?;
+        // A cash receipt whose date OCR missed belongs to no month; the receipt list shows it
+        // as "(no date)" to correct.
+        let Some(date) = row.get::<_, Option<String>>(0)? else {
+            continue;
+        };
+        let date: NaiveDate = date.parse()?;
         let account: String = row.get(1)?;
         if filter.from.is_some_and(|from| date < from)
             || filter.to.is_some_and(|to| date > to)
@@ -371,7 +448,7 @@ fn sum_spending(
         let (party1, party2, name): (String, String, String) =
             (row.get(2)?, row.get(3)?, row.get(4)?);
         let cents: i64 = row.get(5)?;
-        let receipt_id: Option<i64> = row.get(6)?;
+        let photo: Option<String> = row.get(6)?;
         let record = Record {
             date,
             party1: &party1,
@@ -379,13 +456,10 @@ fn sum_spending(
             description: &name,
             amount: cents as f64 / 100.0,
         };
-        groups.push(record, receipt_id.map(|_| name.as_str()));
-        count += 1;
+        let item = photo.is_some().then_some(name.as_str());
+        each(record, &account, item, photo.as_deref());
     }
-    if count == 0 {
-        return Ok(None);
-    }
-    groups.aggregate().map(Some)
+    Ok(())
 }
 
 /// Sums one bank export directly, without the database.

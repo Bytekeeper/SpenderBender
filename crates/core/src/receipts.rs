@@ -238,6 +238,9 @@ pub struct Entry {
     pub retaken: bool,
     /// Description of the bank line the receipt explains, if any.
     pub bank_line: Option<String>,
+    /// Date (YYYY-MM-DD) and account of that bank line.
+    pub bank_date: Option<String>,
+    pub bank_account: Option<String>,
 }
 
 pub struct Detail {
@@ -258,7 +261,9 @@ pub struct Item {
 const ENTRY_COLUMNS: &str = "r.photo, r.status, r.shop, r.date, r.time, r.total_cents,
     r.items_cents, r.payment, r.retaken,
     (select s.date || ' ' || s.account || ': ' || s.party2 || ' ' || printf('%.2f', s.cents / 100.0)
-     from link l join statement s on s.id = l.statement_id where l.receipt_id = r.id)";
+     from link l join statement s on s.id = l.statement_id where l.receipt_id = r.id),
+    (select s.date from link l join statement s on s.id = l.statement_id where l.receipt_id = r.id),
+    (select s.account from link l join statement s on s.id = l.statement_id where l.receipt_id = r.id)";
 
 fn entry(row: &rusqlite::Row) -> rusqlite::Result<Entry> {
     let photo: String = row.get(0)?;
@@ -284,6 +289,8 @@ fn entry(row: &rusqlite::Row) -> rusqlite::Result<Entry> {
         payment: row.get(7)?,
         retaken: row.get(8)?,
         bank_line: row.get(9)?,
+        bank_date: row.get(10)?,
+        bank_account: row.get(11)?,
     })
 }
 
@@ -299,6 +306,8 @@ fn pending(id: String) -> Entry {
         payment: None,
         retaken: false,
         bank_line: None,
+        bank_date: None,
+        bank_account: None,
     }
 }
 
@@ -332,17 +341,19 @@ fn detail_in(conn: &Connection, id: &str, path: &Path) -> Result<Option<Detail>>
     let found = conn
         .query_row(
             &format!(
-                "select {ENTRY_COLUMNS}, r.id, r.text, r.text_source, r.error
+                "select {ENTRY_COLUMNS}, r.id as receipt_id, r.text as text,
+                     r.text_source as text_source, r.error as error
                  from receipt r where r.photo = ?1"
             ),
             [file_name(path)],
+            // By name, as ENTRY_COLUMNS decides the positions.
             |row| {
                 Ok((
                     entry(row)?,
-                    row.get::<_, i64>(10)?,
-                    row.get::<_, String>(11)?,
-                    row.get::<_, String>(12)?,
-                    row.get::<_, Option<String>>(13)?,
+                    row.get::<_, i64>("receipt_id")?,
+                    row.get::<_, String>("text")?,
+                    row.get::<_, String>("text_source")?,
+                    row.get::<_, Option<String>>("error")?,
                 ))
             },
         )

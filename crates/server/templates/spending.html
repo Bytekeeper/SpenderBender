@@ -28,13 +28,13 @@
   </thead>
   <tbody>
     {% for row in spending %}
-    <tr><td>{{ row.name }}</td>{% for amount in row.months %}<td class="amount">{{ amount }}</td>{% endfor %}<td class="amount">{{ row.total }}</td><td class="amount">{{ row.per_month }}</td></tr>
+    <tr><td>{{ row.name }}</td>{% for (amount, link) in row.months %}<td class="amount">{% if link.is_empty() %}{{ amount }}{% else %}<a href="{{ link }}">{{ amount }}</a>{% endif %}</td>{% endfor %}<td class="amount">{% if row.total.1.is_empty() %}{{ row.total.0 }}{% else %}<a href="{{ row.total.1 }}">{{ row.total.0 }}</a>{% endif %}</td><td class="amount">{{ row.per_month }}</td></tr>
     {% endfor %}
-    <tr class="sum"><td>{{ total.name }}</td>{% for amount in total.months %}<td class="amount">{{ amount }}</td>{% endfor %}<td class="amount">{{ total.total }}</td><td class="amount">{{ total.per_month }}</td></tr>
+    <tr class="sum"><td>{{ total.name }}</td>{% for (amount, _) in total.months %}<td class="amount">{{ amount }}</td>{% endfor %}<td class="amount">{{ total.total.0 }}</td><td class="amount">{{ total.per_month }}</td></tr>
     {% if !income.is_empty() %}
     <tr class="heading"><td colspan="99">Income</td></tr>
     {% for row in income %}
-    <tr><td>{{ row.name }}</td>{% for amount in row.months %}<td class="amount">{{ amount }}</td>{% endfor %}<td class="amount">{{ row.total }}</td><td class="amount">{{ row.per_month }}</td></tr>
+    <tr><td>{{ row.name }}</td>{% for (amount, link) in row.months %}<td class="amount">{% if link.is_empty() %}{{ amount }}{% else %}<a href="{{ link }}">{{ amount }}</a>{% endif %}</td>{% endfor %}<td class="amount">{% if row.total.1.is_empty() %}{{ row.total.0 }}{% else %}<a href="{{ row.total.1 }}">{{ row.total.0 }}</a>{% endif %}</td><td class="amount">{{ row.per_month }}</td></tr>
     {% endfor %}
     {% endif %}
   </tbody>

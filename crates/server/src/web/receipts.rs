@@ -43,6 +43,8 @@ struct EntryView {
     pending: bool,
     payment: String,
     bank_line: Option<String>,
+    /// The receipt's lines among all transactions of that day and account.
+    transactions: Option<String>,
     retaken: bool,
 }
 
@@ -74,8 +76,25 @@ fn view(entry: &Entry) -> EntryView {
         pending: entry.status == Status::Pending,
         payment: entry.payment.clone().unwrap_or_default(),
         bank_line: entry.bank_line.clone(),
+        transactions: transactions_link(entry),
         retaken: entry.retaken,
     }
+}
+
+/// Card receipts count on the day of their bank line, cash receipts on their own day.
+fn transactions_link(entry: &Entry) -> Option<String> {
+    let counted = matches!(entry.status, Status::Ok | Status::Unbalanced) && !entry.retaken;
+    let (date, account) = match (&entry.bank_date, &entry.bank_account) {
+        (Some(date), Some(account)) => (date, account.as_str()),
+        _ if counted && entry.payment.as_deref() == Some("cash") => (entry.date.as_ref()?, "cash"),
+        _ => return None,
+    };
+    let query = form_urlencoded::Serializer::new(String::new())
+        .append_pair("from", date)
+        .append_pair("to", date)
+        .append_pair("account", account)
+        .finish();
+    Some(format!("/transactions?{query}"))
 }
 
 pub async fn list(State(server): State<Shared>, headers: HeaderMap) -> Response {
