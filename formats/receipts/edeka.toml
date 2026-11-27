@@ -1,0 +1,12 @@
+name = "EDEKA"
+detect = '(?i)\bEDEKA\b'
+# A quantity sits between name and price: "TEEKANNE GLUE 1,59 € x 2 3,18 A". Some items print no tax class.
+item = '^(?P<name>.*?\pL.*?\pL.*?)\s+(?:\d+[,.]\d\d\s*€?\s*[xX]\s*\d+\s+)?(?P<price>-?\d+[,.]\d\d-?)(\s*(?P<tax>[AB]))?$'
+# The large "SUMME" print often comes out damaged; the payment line repeats the total.
+# No letters between word and price, so a damaged "€ J1,41" isn't read as 1,41.
+total = '(?i)^(SUMME|Visa|Mastercard|Girocard|EC|Bar)[^\d\pL]*(?P<price>\d+[,.]\d\d)$'
+date = '(?P<date>\d\d\.\d\d\.(20)?\d\d)\s+\d\d:\d\d'
+date_format = "%d.%m.%Y"
+time = '\d\d\.\d\d\.(20)?\d\d\s+(?P<time>\d\d:\d\d)'
+card = '(?im)^(Visa|Mastercard|Girocard|EC)\b'
+cash = '(?im)^Bar\b'
