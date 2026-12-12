@@ -101,6 +101,11 @@ fingerprint it shows (SHA-256) with the pin `spenben serve` prints, then accept 
   accounts, also as an Excel download. Transfers between two of the selected accounts are
   left out, if the bank format has an `iban` column. Groups come from `data/groups.toml` (see "Spending
   report"), read on every page load.
+- **Groups**: sort payees into groups by clicking, largest amounts first. Payees whose names
+  start with the same two words follow automatically, unless you sorted such names into
+  different groups; a match on only the first word is a suggestion. A group can also be money
+  you saved, which isn't part of the spending total, or be left out. Kept in
+  `data/sorting.toml`; a click wins over `groups.toml`, which wins over similar names.
 - **Receipts**: all receipts with their status and bank line; upload photos here too. A
   receipt's page shows the photo, the items found and the text they were read from. Fixing
   a misread price or name in that text and saving reads the receipt again; the corrected

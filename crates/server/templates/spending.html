@@ -37,11 +37,18 @@
     <tr><td>{{ row.name }}</td>{% for (amount, link) in row.months %}<td class="amount">{% if link.is_empty() %}{{ amount }}{% else %}<a href="{{ link }}">{{ amount }}</a>{% endif %}</td>{% endfor %}<td class="amount">{% if row.total.1.is_empty() %}{{ row.total.0 }}{% else %}<a href="{{ row.total.1 }}">{{ row.total.0 }}</a>{% endif %}</td><td class="amount">{{ row.per_month }}</td></tr>
     {% endfor %}
     {% endif %}
+    {% if !saved.is_empty() %}
+    <tr class="heading"><td colspan="99">Saved (not part of the total)</td></tr>
+    {% for row in saved %}
+    <tr><td>{{ row.name }}</td>{% for (amount, link) in row.months %}<td class="amount">{% if link.is_empty() %}{{ amount }}{% else %}<a href="{{ link }}">{{ amount }}</a>{% endif %}</td>{% endfor %}<td class="amount">{% if row.total.1.is_empty() %}{{ row.total.0 }}{% else %}<a href="{{ row.total.1 }}">{{ row.total.0 }}</a>{% endif %}</td><td class="amount">{{ row.per_month }}</td></tr>
+    {% endfor %}
+    {% endif %}
   </tbody>
 </table>
 </div>
+{% if !ignored.is_empty() %}<p class="note">Left out: {{ ignored }}. <a href="/groups#types">Change</a></p>{% endif %}
 {% if ungrouped > 0 %}
-<p class="note">{{ ungrouped }} parties have no group in data/groups.toml and are shown under their own name.</p>
+<p class="note">{{ ungrouped }} payees have no group and are shown under their own name. <a href="/groups">Sort them</a></p>
 {% endif %}
 {% endif %}
 {% endblock %}

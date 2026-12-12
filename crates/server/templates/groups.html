@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}Groups · SpenderBender{% endblock %}
+{% macro payees(rows) %}
+<div class="table">
+<table class="pure-table pure-table-horizontal">
+  <thead><tr><th>Payee</th><th>Payments</th><th>Amount</th><th>Group</th></tr></thead>
+  <tbody>
+    {% for row in rows %}
+    <tr>
+      <td>{{ row.name }}{% if !row.similar.is_empty() %}
+        <details><summary>and {{ row.similar.len() }} similar</summary>{% for name in row.similar %}{{ name }}<br>{% endfor %}</details>{% endif %}</td>
+      <td class="amount">{{ row.payments }}</td>
+      <td class="amount">{{ row.amount }}</td>
+      <td>
+        <form class="pure-form sort" method="post" action="/groups/payee">
+          <input type="hidden" name="payee" value="{{ row.name }}">
+          <input type="text" name="group" list="groups" value="{{ row.group }}" aria-label="Group for {{ row.name }}" maxlength="60" required>
+          <button class="pure-button" type="submit">{% if row.suggested %}Confirm{% else %}Save{% endif %}</button>
+          {% if row.suggested %}<span class="note">suggested</span>{% endif %}
+        </form>
+        {% if row.removable %}
+        <form class="sort" method="post" action="/groups/payee">
+          <input type="hidden" name="payee" value="{{ row.name }}">
+          <input type="hidden" name="group" value="">
+          <button class="pure-button" type="submit">Take back</button>
+        </form>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endmacro %}
+{% block content %}
+<h1>Groups</h1>
+{% if let Some(message) = message %}<p class="message">{{ message }}</p>{% endif %}
+{% if let Some(error) = error %}<p class="error">{{ error }}</p>{% endif %}
+<datalist id="groups">{% for (group, _) in groups %}<option value="{{ group }}"></option>{% endfor %}</datalist>
+
+<h2>To sort ({{ unsorted.len() }})</h2>
+{% if unsorted.is_empty() %}
+<p>Every payee has a group.</p>
+{% else %}
+<p>Largest amounts first. Choose a group or type a new one. Similar names get the same group,
+now and in later bank exports.</p>
+{% call payees(unsorted) %}{% endcall %}
+{% endif %}
+
+<h2 id="types">Types of groups</h2>
+<p><b>Saved</b> is money you put aside: it has its own rows and isn't part of the spending total.
+What comes back reduces it and doesn't count as income. <b>Left out</b> groups count nowhere.</p>
+<div class="table">
+<table class="pure-table pure-table-horizontal">
+  <tbody>
+    {% for (group, value) in groups %}
+    <tr><td>{{ group }}</td><td>
+      <form class="pure-form sort" method="post" action="/groups/type">
+        <input type="hidden" name="group" value="{{ group }}">
+        <select name="type" aria-label="Type of {{ group }}">
+          <option value=""{% if *value == "" %} selected{% endif %}>Spending or income</option>
+          <option value="saved"{% if *value == "saved" %} selected{% endif %}>Saved</option>
+          <option value="ignored"{% if *value == "ignored" %} selected{% endif %}>Left out</option>
+        </select>
+        <button class="pure-button" type="submit">Save</button>
+      </form></td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+
+{% for (title, note, rows) in sorted %}
+{% if !rows.is_empty() %}
+<details class="sorted"><summary>{{ title }} ({{ rows.len() }})</summary>
+{% if !note.is_empty() %}<p class="note">{{ note }}</p>{% endif %}
+{% call payees(rows) %}{% endcall %}
+</details>
+{% endif %}
+{% endfor %}
+{% endblock %}

@@ -2,6 +2,7 @@
 //! show what spenben-core computes.
 
 mod accounts;
+mod groups;
 mod pair;
 mod receipts;
 mod settings;
@@ -31,6 +32,9 @@ pub fn routes() -> Router<Shared> {
         .route("/export.xlsx", get(spending::export))
         .route("/transactions", get(transactions::bank))
         .route("/spending/lines", get(transactions::spending))
+        .route("/groups", get(groups::page))
+        .route("/groups/payee", post(groups::sort_payee))
+        .route("/groups/type", post(groups::set_type))
         .route("/accounts", get(accounts::page).post(accounts::create))
         .route(
             "/receipt-list",

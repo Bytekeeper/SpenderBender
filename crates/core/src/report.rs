@@ -2,6 +2,7 @@
 //! parties and receipt item names to group names.
 
 use crate::import::{import, ImportConfig, Record};
+use crate::sorting::{self, alike_key, first_word, GroupType, Sorting};
 use crate::{store, Dirs};
 use ahash::AHashMap;
 use anyhow::{anyhow, Context, Result};
@@ -10,7 +11,7 @@ use regex::Regex;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::{Display, Error, Formatter};
 use std::path::Path;
 
@@ -73,6 +74,10 @@ pub struct Aggregate {
     pub parties_without_group: BTreeSet<String>,
     /// Receipt items that no `[items]` entry matches; they count in their shop's group.
     pub items_without_group: BTreeSet<String>,
+    /// Groups of money put aside, neither spending nor income.
+    pub saved_groups: BTreeSet<String>,
+    /// Groups left out of all sums.
+    pub ignored_groups: BTreeSet<String>,
 }
 
 impl Aggregate {
@@ -108,7 +113,21 @@ fn party<'r>(record: &Record<'r>) -> &'r str {
     }
 }
 
+/// Why a payee is in its group, strongest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortedBy {
+    User,
+    /// A line in `groups.toml`.
+    Rule,
+    /// The user sorted payees with a similar name.
+    Alike,
+}
+
 struct Groups {
+    sorting: Sorting,
+    /// Groups by `alike_key`.
+    learned: HashMap<String, String>,
+    ignored_groups: BTreeSet<String>,
     group_matchers: Vec<(Regex, String)>,
     item_matchers: Vec<(Regex, String)>,
     parties_without_group: BTreeSet<String>,
@@ -120,8 +139,11 @@ struct Groups {
 }
 
 impl Groups {
-    fn new(config: GroupConfig) -> Result<Self> {
+    fn new(config: GroupConfig, sorting: Sorting) -> Result<Self> {
         Ok(Self {
+            learned: sorting.learned(),
+            sorting,
+            ignored_groups: Default::default(),
             group_matchers: matchers(&config.parties)?,
             item_matchers: matchers(&config.items)?,
             parties_without_group: Default::default(),
@@ -135,26 +157,35 @@ impl Groups {
 
     /// `item` is the name of a receipt item that replaces part of a bank line.
     fn push(&mut self, record: Record<'_>, item: Option<&str>) {
-        let key = &self.group(&record, item);
-        *self.stats_summary.entry(key.clone()).or_insert(0.0) += record.amount;
-        *self
-            .stats_monthly
-            .entry(record.date.into())
-            .or_default()
-            .entry(key.clone())
-            .or_insert(0.0) += record.amount;
+        // Ignored lines still belong to the period, which the monthly average depends on.
         self.start = self.start.min(record.date);
         self.end = self.end.max(record.date);
+        let key = self.group(&record, item);
+        let month = self.stats_monthly.entry(record.date.into()).or_default();
+        if self.sorting.types.get(&key) == Some(&GroupType::Ignored) {
+            self.ignored_groups.insert(key);
+            return;
+        }
+        *month.entry(key.clone()).or_insert(0.0) += record.amount;
+        *self.stats_summary.entry(key).or_insert(0.0) += record.amount;
+    }
+
+    /// `party` in lowercase.
+    fn party_group(&self, party: &str) -> Option<(String, SortedBy)> {
+        if let Some(group) = self.sorting.payees.get(party) {
+            return Some((group.clone(), SortedBy::User));
+        }
+        if let Some((_, group)) = self.group_matchers.iter().find(|(r, _)| r.is_match(party)) {
+            return Some((group.clone(), SortedBy::Rule));
+        }
+        let group = self.learned.get(&alike_key(party))?;
+        Some((group.clone(), SortedBy::Alike))
     }
 
     /// The item's group, else the party's group, else the party itself.
     fn group(&mut self, record: &Record<'_>, item: Option<&str>) -> String {
         let party = party(record).to_lowercase();
-        let party_group = self
-            .group_matchers
-            .iter()
-            .find(|(regex, _)| regex.is_match(&party))
-            .map(|(_, group)| group.clone());
+        let party_group = self.party_group(&party).map(|(group, _)| group);
         let item_group = item.and_then(|name| {
             let name = name.to_lowercase();
             self.item_matchers
@@ -207,6 +238,14 @@ impl Groups {
             stats_grouped,
             parties_without_group: self.parties_without_group,
             items_without_group: self.items_without_group,
+            saved_groups: self
+                .sorting
+                .types
+                .into_iter()
+                .filter(|(_, t)| *t == GroupType::Saved)
+                .map(|(group, _)| group)
+                .collect(),
+            ignored_groups: self.ignored_groups,
         })
     }
 }
@@ -218,6 +257,8 @@ pub struct Overview {
     pub spending: Vec<GroupRow>,
     /// Groups with more income than spending.
     pub income: Vec<GroupRow>,
+    /// Money put aside, less what came back.
+    pub saved: Vec<GroupRow>,
     /// Spending of all groups per month and in total.
     pub total: GroupRow,
     /// The largest spending groups, and the rest summed as "other".
@@ -237,9 +278,11 @@ impl Overview {
         let sum = |values: &[f64]| values.iter().sum::<f64>();
         let mut spending = Vec::new();
         let mut income = Vec::new();
+        let mut saved = Vec::new();
         for (name, values) in &result.stats_grouped {
             let amounts: Vec<f64> = values.iter().map(|(_, v)| *v).collect();
-            if sum(&amounts) >= 0.0 {
+            let is_saved = result.saved_groups.contains(name);
+            if !is_saved && sum(&amounts) >= 0.0 {
                 income.push(GroupRow {
                     name: name.clone(),
                     total: sum(&amounts),
@@ -248,7 +291,8 @@ impl Overview {
             } else {
                 // Not -v: a month without spending would become -0.
                 let spent: Vec<f64> = amounts.iter().map(|v| 0.0 - v).collect();
-                spending.push(GroupRow {
+                let rows = if is_saved { &mut saved } else { &mut spending };
+                rows.push(GroupRow {
                     name: name.clone(),
                     total: sum(&spent),
                     months: spent,
@@ -287,6 +331,7 @@ impl Overview {
             months,
             spending,
             income,
+            saved,
             total,
             chart,
         }
@@ -315,14 +360,16 @@ pub fn load_groups(path: &Path) -> Result<GroupConfig> {
     toml::from_str(&text).with_context(|| format!("Parsing {}", path.display()))
 }
 
-/// The groups of the data folder, `data/groups.toml`; without it every party is its own group.
-fn data_groups(dirs: &Dirs) -> Result<GroupConfig> {
+/// The groups of the data folder, from `groups.toml` and `sorting.toml`; without them every
+/// party is its own group.
+fn data_groups(dirs: &Dirs) -> Result<Groups> {
     let path = dirs.data.join("groups.toml");
-    if path.exists() {
-        load_groups(&path)
+    let config = if path.exists() {
+        load_groups(&path)?
     } else {
-        Ok(GroupConfig::default())
-    }
+        GroupConfig::default()
+    };
+    Groups::new(config, sorting::load(dirs)?)
 }
 
 /// Spending in the database, grouped by `groups`, or by `data/groups.toml` if `None`.
@@ -333,7 +380,8 @@ pub fn spending(
     filter: &Filter,
 ) -> Result<Option<Aggregate>> {
     let groups = match groups {
-        Some(groups) => groups,
+        // The given file decides alone, so the result doesn't depend on clicks in the browser.
+        Some(groups) => Groups::new(groups, Sorting::default())?,
         None => data_groups(dirs)?,
     };
     sum_spending(&store::open_db(dirs)?, groups, filter)
@@ -352,6 +400,104 @@ pub fn accounts_and_spending(
             sum_spending(conn, groups, filter)?,
         ))
     })
+}
+
+/// Payees with similar names that are, or should be, in one group.
+pub struct Payee {
+    /// The names in lowercase, the one with the most money first.
+    pub names: Vec<String>,
+    /// Purchases and other payments; a receipt counts once, not once per item.
+    pub payments: usize,
+    pub cents: i64,
+    pub group: Option<(String, SortedBy)>,
+    /// The group of payees that share only the first word, for the user to confirm.
+    pub suggestion: Option<String>,
+}
+
+/// Everything the page for sorting payees shows.
+pub struct Payees {
+    /// Largest amounts first.
+    pub payees: Vec<Payee>,
+    /// All groups in use, with their type; `None` is normal spending and income.
+    pub groups: BTreeMap<String, Option<GroupType>>,
+}
+
+pub fn payees(dirs: &Dirs) -> Result<Payees> {
+    let groups = data_groups(dirs)?;
+    // Name to payments and cents.
+    let mut names: BTreeMap<String, (usize, i64)> = BTreeMap::new();
+    store::read(dirs, |conn| {
+        let mut receipts = HashSet::new();
+        for_each_line(
+            conn,
+            SPENDING,
+            &Filter::default(),
+            |record, _, _, receipt| {
+                let entry = names.entry(party(&record).to_lowercase()).or_default();
+                if receipt.is_none_or(|r| receipts.insert(r.to_string())) {
+                    entry.0 += 1;
+                }
+                entry.1 += (record.amount * 100.0).round() as i64;
+            },
+        )
+    })?;
+    Ok(collect_payees(&groups, names))
+}
+
+fn collect_payees(groups: &Groups, names: BTreeMap<String, (usize, i64)>) -> Payees {
+    let mut all_groups: BTreeMap<String, Option<GroupType>> = BTreeMap::new();
+    let in_use = groups.group_matchers.iter().chain(&groups.item_matchers);
+    for group in in_use.map(|(_, g)| g).chain(groups.sorting.payees.values()) {
+        all_groups.insert(group.clone(), groups.sorting.types.get(group).copied());
+    }
+    let mut by_first_word: HashMap<&str, BTreeSet<String>> = HashMap::new();
+    for name in names.keys() {
+        if let (Some(word), Some((group, _))) = (first_word(name), groups.party_group(name)) {
+            by_first_word.entry(word).or_default().insert(group);
+        }
+    }
+    // Sorted differently by the user, similar names no longer belong together.
+    let disputed: HashSet<String> = groups
+        .sorting
+        .payees
+        .keys()
+        .map(|p| alike_key(p))
+        .filter(|key| !groups.learned.contains_key(key))
+        .collect();
+    let mut payees: Vec<Payee> = Vec::new();
+    let mut unsorted: HashMap<String, usize> = HashMap::new();
+    let mut by_money: Vec<_> = names.iter().collect();
+    by_money.sort_by_key(|(_, (_, cents))| -cents.abs());
+    for (name, (payments, cents)) in by_money {
+        let group = groups.party_group(name);
+        let key = alike_key(name);
+        if group.is_none() && !key.is_empty() && !disputed.contains(&key) {
+            if let Some(i) = unsorted.get(&key) {
+                let payee = &mut payees[*i];
+                payee.names.push(name.clone());
+                payee.payments += payments;
+                payee.cents += cents;
+                continue;
+            }
+            unsorted.insert(key, payees.len());
+        }
+        let suggestion = first_word(name)
+            .and_then(|word| by_first_word.get(word))
+            .filter(|groups| group.is_none() && groups.len() == 1)
+            .and_then(|groups| groups.first().cloned());
+        payees.push(Payee {
+            names: vec![name.clone()],
+            payments: *payments,
+            cents: *cents,
+            group,
+            suggestion,
+        });
+    }
+    payees.sort_by_key(|p| -p.cents.abs());
+    Payees {
+        payees,
+        groups: all_groups,
+    }
 }
 
 /// A bank line, or a receipt item that counts in place of its bank line.
@@ -387,7 +533,7 @@ pub fn spending_lines(
     filter: &Filter,
     group: Option<&str>,
 ) -> Result<(Vec<String>, Vec<Line>)> {
-    let mut groups = Groups::new(data_groups(dirs)?)?;
+    let mut groups = data_groups(dirs)?;
     store::read(dirs, |conn| {
         let mut lines = Vec::new();
         for_each_line(conn, SPENDING, filter, |record, account, item, receipt| {
@@ -430,10 +576,9 @@ fn accounts(conn: &Connection, lines: &str) -> Result<Vec<String>> {
 /// Receipt items count in place of the bank lines they explain.
 fn sum_spending(
     conn: &Connection,
-    groups: GroupConfig,
+    mut groups: Groups,
     filter: &Filter,
 ) -> Result<Option<Aggregate>> {
-    let mut groups = Groups::new(groups)?;
     let mut count = 0;
     for_each_line(conn, SPENDING, filter, |record, _, item, _| {
         groups.push(record, item);
@@ -507,7 +652,7 @@ pub fn statement_file(
     format: &ImportConfig,
     groups: GroupConfig,
 ) -> Result<Aggregate> {
-    let mut groups = Groups::new(groups)?;
+    let mut groups = Groups::new(groups, Sorting::default())?;
     import(file, format, |record| groups.push(record, None))?;
     groups.aggregate()
 }
@@ -519,7 +664,7 @@ mod tests {
     /// The chart pairs these values with the months of stats_monthly by position.
     #[test]
     fn group_values_follow_month_order() {
-        let mut groups = Groups::new(GroupConfig::default()).unwrap();
+        let mut groups = Groups::new(GroupConfig::default(), Sorting::default()).unwrap();
         for month in [5, 2, 7, 1, 4, 6, 3] {
             groups.push(
                 Record {
@@ -539,6 +684,81 @@ mod tests {
         let (_, values) = &result.stats_grouped[0];
         let amounts: Vec<f64> = values.iter().map(|(_, a)| *a).collect();
         assert_eq!(amounts, [-1.0, -2.0, -3.0, -4.0, -5.0, -6.0, -7.0]);
+    }
+
+    /// A click sorts similar names too, until the user sorts one of them differently.
+    #[test]
+    fn sorts_similar_payees_after_one_click() {
+        let config = || toml::from_str("[parties]\n\"rewe\" = \"Food\"\n").unwrap();
+        let groups = |clicks: &[(&str, &str)]| {
+            let payees = clicks.iter().map(|(p, g)| (p.to_string(), g.to_string()));
+            let sorting = Sorting {
+                payees: payees.collect(),
+                ..Sorting::default()
+            };
+            Groups::new(config(), sorting).unwrap()
+        };
+        let found = |groups: &Groups, party: &str| groups.party_group(party);
+
+        let one = groups(&[("baecker huber 0012", "Bakery"), ("rewe city", "Snacks")]);
+        let bakery = |by| Some(("Bakery".to_string(), by));
+        assert_eq!(found(&one, "baecker huber 0012"), bakery(SortedBy::User));
+        assert_eq!(
+            found(&one, "baecker huber//musterstadt"),
+            bakery(SortedBy::Alike)
+        );
+        assert_eq!(found(&one, "baecker maier"), None);
+        assert_eq!(found(&one, "4711"), None);
+        // A click beats a rule for that payee only; the rule stays stronger than similar names.
+        assert_eq!(found(&one, "rewe city").unwrap().0, "Snacks");
+        assert_eq!(found(&one, "rewe city 12").unwrap().1, SortedBy::Rule);
+
+        let two = groups(&[
+            ("baecker huber 0012", "Bakery"),
+            ("baecker huber cafe", "Cafe"),
+        ]);
+        assert_eq!(found(&two, "baecker huber//musterstadt"), None);
+
+        let names = ["baecker huber 1", "baecker maier 1", "baecker maier 2"];
+        let names = names.iter().map(|n| (n.to_string(), (1, -100))).collect();
+        let listed = collect_payees(&groups(&[("baecker huber 1", "Bakery")]), names).payees;
+        let maier = listed.iter().find(|p| p.group.is_none()).unwrap();
+        assert_eq!((listed.len(), maier.names.len(), maier.cents), (2, 2, -200));
+        assert_eq!(maier.suggestion.as_deref(), Some("Bakery"));
+    }
+
+    /// Money put aside isn't needed each month, and getting it back is no income.
+    #[test]
+    fn keeps_saved_and_ignored_groups_out_of_spending() {
+        let sorting = toml::from_str(
+            "[payees]\nbank = \"Savings\"\nfriend = \"Lent\"\n\
+             [types]\nSavings = \"saved\"\nLent = \"ignored\"\n",
+        )
+        .unwrap();
+        let mut groups = Groups::new(GroupConfig::default(), sorting).unwrap();
+        for (month, party, amount) in [
+            (1, "Bank", -300.0),
+            (2, "Bank", 500.0),
+            (2, "Rent", -800.0),
+            (3, "Friend", -50.0),
+        ] {
+            let record = Record {
+                date: NaiveDate::from_ymd_opt(2026, month, 1).unwrap(),
+                party1: party,
+                party2: party,
+                description: "",
+                amount,
+                iban: "",
+            };
+            groups.push(record, None);
+        }
+        let result = groups.aggregate().unwrap();
+        let overview = Overview::new(&result, 5);
+        assert_eq!(overview.total.total, 800.0);
+        assert!(overview.income.is_empty());
+        assert_eq!(overview.saved[0].months, [300.0, -500.0, 0.0]);
+        assert!(result.ignored_groups.contains("Lent"));
+        assert_eq!(result.end, NaiveDate::from_ymd_opt(2026, 3, 1).unwrap());
     }
 
     /// A transfer between own accounts counted as spending of one and income of the other.
@@ -592,7 +812,7 @@ mod tests {
 
     #[test]
     fn overview_splits_spending_and_income() {
-        let mut groups = Groups::new(GroupConfig::default()).unwrap();
+        let mut groups = Groups::new(GroupConfig::default(), Sorting::default()).unwrap();
         let mut push = |month, party: &str, amount| {
             let date = NaiveDate::from_ymd_opt(2026, month, 1).unwrap();
             let record = Record {

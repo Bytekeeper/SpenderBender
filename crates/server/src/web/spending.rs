@@ -26,6 +26,9 @@ struct SpendingPage {
     months: Vec<String>,
     spending: Vec<Row>,
     income: Vec<Row>,
+    saved: Vec<Row>,
+    /// Names of the groups left out.
+    ignored: String,
     total: Row,
     /// The chart's data as JSON, safe to put inside a script element.
     chart: String,
@@ -130,6 +133,8 @@ fn spending_page(server: &Shared, query: &str) -> Result<SpendingPage> {
         months: Vec::new(),
         spending: Vec::new(),
         income: Vec::new(),
+        saved: Vec::new(),
+        ignored: String::new(),
         total: Row {
             name: String::new(),
             months: Vec::new(),
@@ -211,6 +216,9 @@ fn fill(page: &mut SpendingPage, result: &Aggregate, filter: &Filter) -> Result<
     };
     page.spending = overview.spending.iter().map(|r| row(r, true)).collect();
     page.income = overview.income.iter().map(|r| row(r, true)).collect();
+    page.saved = overview.saved.iter().map(|r| row(r, true)).collect();
+    let ignored: Vec<_> = result.ignored_groups.iter().cloned().collect();
+    page.ignored = ignored.join(", ");
     // The total has no group to list.
     page.total = row(&overview.total, false);
     let chart = serde_json::json!({

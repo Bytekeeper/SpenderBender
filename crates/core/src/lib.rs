@@ -8,6 +8,7 @@ pub mod link;
 pub mod receipts;
 pub mod report;
 pub mod settings;
+pub mod sorting;
 pub mod statements;
 pub mod store;
 
