@@ -98,7 +98,7 @@ pub fn reload_statements(dirs: &Dirs) -> Result<link::LinkSummary> {
     let mut conn = open_db(dirs)?;
     let tx = conn.transaction()?;
     // Deleting the lines also deletes their links.
-    tx.execute("delete from statement", [])?;
+    tx.execute_batch("delete from statement; delete from own_iban;")?;
     statements::import_statements(&tx, dirs)?;
     let links = link_all(&tx, dirs, &formats)?;
     tx.commit()?;
@@ -263,8 +263,8 @@ mod tests {
             "insert into receipt (id, photo, status, text_source, payment, total_cents)
                  values (7, 'a.jpg', 'unbalanced', 'ocr', 'card', 300);
              insert into item values (7, 0, null, 'Pfand', 100);
-             insert into statement values (1, 'giro', 'a.csv', '2026-11-24', 'Me', 'ALDI', 'Einkauf', -300, 0);
-             insert into statement values (2, 'giro', 'a.csv', '2026-11-25', 'Me', 'Landlord', 'Miete', -900, 0);
+             insert into statement values (1, 'giro', 'a.csv', '2026-11-24', 'Me', 'ALDI', 'Einkauf', -300, '', 0);
+             insert into statement values (2, 'giro', 'a.csv', '2026-11-25', 'Me', 'Landlord', 'Miete', -900, '', 0);
              insert into link values (7, 1, 0);",
         )
         .unwrap();

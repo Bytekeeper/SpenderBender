@@ -26,6 +26,8 @@ pub struct Record<'r> {
     pub party2: &'r str,
     pub description: &'r str,
     pub amount: f64,
+    /// The other side's account number; empty if the bank doesn't export it.
+    pub iban: &'r str,
 }
 
 pub fn import(file: &Path, config: &ImportConfig, mut taker: impl FnMut(Record)) -> Result<()> {
@@ -82,6 +84,7 @@ pub fn import(file: &Path, config: &ImportConfig, mut taker: impl FnMut(Record))
         let mut party2 = None;
         let mut amount = None;
         let mut description = "".to_string();
+        let mut iban = String::new();
         for (index, field) in headers.iter() {
             let value = encoding_rs::UTF_8
                 .decode_without_bom_handling(
@@ -126,6 +129,7 @@ pub fn import(file: &Path, config: &ImportConfig, mut taker: impl FnMut(Record))
                     amount = Some(sign * (whole + fraction))
                 }
                 "description" => description = value.to_string(),
+                "iban" => iban = value.replace(' ', ""),
                 "party" => {
                     party1 = Some(value.to_string());
                     party2 = Some(value.to_string());
@@ -151,10 +155,31 @@ pub fn import(file: &Path, config: &ImportConfig, mut taker: impl FnMut(Record))
             party2,
             amount,
             description: &description,
+            iban: &iban,
         };
         taker(record);
     }
     Ok(())
+}
+
+/// The account's own IBAN, if the export names it above the column headers.
+pub fn own_iban(file: &Path, config: &ImportConfig) -> Result<Option<String>> {
+    let iban = Regex::new(r"^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$").expect("valid regex");
+    let records = ReaderBuilder::new()
+        .delimiter(if config.comma_delimiter { b',' } else { b';' })
+        .flexible(true)
+        .has_headers(false)
+        .from_path(file)?
+        .into_byte_records();
+    for record in records.take(config.skip.unwrap_or(0)) {
+        for value in record?.iter() {
+            let value = String::from_utf8_lossy(value).replace(' ', "");
+            if iban.is_match(&value) {
+                return Ok(Some(value));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Loads a bank format file from `formats/`.

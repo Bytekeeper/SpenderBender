@@ -1,7 +1,7 @@
 //! Bank accounts and their statement exports in `data/statements/<account>/`.
 
 use crate::db;
-use crate::import::{import, ImportConfig};
+use crate::import::{import, own_iban, ImportConfig};
 use crate::store::{self, file_name, list_dirs, list_files, read_toml, Dirs};
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::NaiveDate;
@@ -18,6 +18,8 @@ pub struct StatementRow {
     pub party2: String,
     pub description: String,
     pub cents: i64,
+    /// The other side's account number, or empty.
+    pub iban: String,
 }
 
 #[derive(Deserialize)]
@@ -33,6 +35,9 @@ pub(crate) fn import_statements(conn: &Connection, dirs: &Dirs) -> Result<usize>
         let format = load_bank_format(dirs, &account.format)?;
         let mut files = Vec::new();
         for csv in list_files(&account_dir(dirs, &account.name), &["csv"])? {
+            if let Some(iban) = own_iban(&csv, &format)? {
+                db::insert_own_iban(conn, &account.name, &iban)?;
+            }
             files.push((file_name(&csv), read_statements(&csv, &format)?));
         }
         for (source, row) in merge_overlapping(&files) {
@@ -203,6 +208,7 @@ fn read_statements(path: &Path, config: &ImportConfig) -> Result<Vec<StatementRo
             party2: record.party2.to_string(),
             description: record.description.to_string(),
             cents: (record.amount * 100.0).round() as i64,
+            iban: record.iban.to_string(),
         })
     })
     .with_context(|| format!("Reading {}", path.display()))?;
@@ -242,6 +248,7 @@ mod tests {
             party2: party.to_string(),
             description: String::new(),
             cents,
+            iban: String::new(),
         }
     }
 

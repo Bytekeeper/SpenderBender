@@ -416,7 +416,7 @@ fn line(record: &Record<'_>, account: &str, group: String, photo: Option<&str>) 
 const SPENDING: &str = "spending";
 /// The bank lines in the same columns.
 const BANK_LINES: &str = "(select s.date, s.account, s.party1, s.party2, s.description as name,
-    s.cents, l.receipt_id from statement s left join link l on l.statement_id = s.id)";
+    s.cents, l.receipt_id, null as transfer_to from statement s left join link l on l.statement_id = s.id)";
 
 /// Accounts in the lines; the spending view also has "cash" for cash receipts.
 fn accounts(conn: &Connection, lines: &str) -> Result<Vec<String>> {
@@ -454,7 +454,8 @@ fn for_each_line(
     mut each: impl FnMut(Record, &str, Option<&str>, Option<&str>),
 ) -> Result<()> {
     let mut stmt = conn.prepare(&format!(
-        "select s.date, s.account, s.party1, s.party2, s.name, s.cents, r.photo, r.status
+        "select s.date, s.account, s.party1, s.party2, s.name, s.cents, r.photo, r.status,
+            s.transfer_to
          from {lines} s left join receipt r on r.id = s.receipt_id
          order by s.date",
     ))?;
@@ -473,6 +474,13 @@ fn for_each_line(
         {
             continue;
         }
+        // Money moved between two selected accounts is neither spending nor income. With only
+        // one of them selected it is, as the other side is out of sight.
+        let transfer_to: Option<String> = row.get(8)?;
+        if transfer_to.is_some_and(|to| filter.accounts.is_empty() || filter.accounts.contains(&to))
+        {
+            continue;
+        }
         let (party1, party2, name): (String, String, String) =
             (row.get(2)?, row.get(3)?, row.get(4)?);
         let cents: i64 = row.get(5)?;
@@ -483,6 +491,7 @@ fn for_each_line(
             party2: &party2,
             description: &name,
             amount: cents as f64 / 100.0,
+            iban: "",
         };
         // Only a receipt that adds up is split into items; otherwise the name isn't an item's.
         let status: Option<String> = row.get(7)?;
@@ -519,6 +528,7 @@ mod tests {
                     party2: "Bakery",
                     description: "",
                     amount: -(month as f64),
+                    iban: "",
                 },
                 None,
             );
@@ -529,6 +539,55 @@ mod tests {
         let (_, values) = &result.stats_grouped[0];
         let amounts: Vec<f64> = values.iter().map(|(_, a)| *a).collect();
         assert_eq!(amounts, [-1.0, -2.0, -3.0, -4.0, -5.0, -6.0, -7.0]);
+    }
+
+    /// A transfer between own accounts counted as spending of one and income of the other.
+    #[test]
+    fn leaves_out_transfers_between_selected_accounts() {
+        let data = tempfile::tempdir().unwrap();
+        let dirs = Dirs {
+            data: data.path().to_path_buf(),
+            formats: concat!(env!("CARGO_MANIFEST_DIR"), "/../../formats").into(),
+            models: "unused".into(),
+        };
+        let (mine, joint) = ("DE00000000000000000001", "DE00000000000000000002");
+        let export = |account: &str, own: &str, lines: &[(&str, &str, &str)]| {
+            let mut csv = format!(
+                "\"Girokonto\";\"{own}\"\n\"\"\n\"\"\n\"\"\n\"Buchungsdatum\";\"Zahlungspflichtige*r\";\
+                 \"Zahlungsempfänger*in\";\"Verwendungszweck\";\"IBAN\";\"Betrag (€)\"\n"
+            );
+            for (party, iban, amount) in lines {
+                csv += &format!(
+                    "\"01.11.26\";\"{party}\";\"{party}\";\"x\";\"{iban}\";\"{amount}\"\n"
+                );
+            }
+            crate::statements::create_account(&dirs, account, "dkb_new").unwrap();
+            crate::statements::add_statement(&dirs, account, csv.as_bytes()).unwrap();
+        };
+        export(
+            "giro",
+            mine,
+            &[("Me", joint, "-500,00"), ("Bakery", "DE3", "-4,20")],
+        );
+        export(
+            "joint",
+            joint,
+            &[("Me", mine, "500,00"), ("Landlord", "DE4", "-450,00")],
+        );
+        let cents = |accounts: &[&str]| -> Vec<i64> {
+            let filter = Filter {
+                accounts: accounts.iter().map(|a| a.to_string()).collect(),
+                ..Filter::default()
+            };
+            let (_, lines) = spending_lines(&dirs, &filter, None).unwrap();
+            let mut cents: Vec<_> = lines.iter().map(|l| l.cents).collect();
+            cents.sort();
+            cents
+        };
+        assert_eq!(cents(&[]), [-45000, -420]);
+        assert_eq!(cents(&["giro", "joint"]), [-45000, -420]);
+        assert_eq!(cents(&["joint"]), [-45000, 50000]);
+        assert_eq!(bank_lines(&dirs, &Filter::default()).unwrap().1.len(), 4);
     }
 
     #[test]
@@ -542,6 +601,7 @@ mod tests {
                 party2: party,
                 description: "",
                 amount,
+                iban: "",
             };
             groups.push(record, None);
         };

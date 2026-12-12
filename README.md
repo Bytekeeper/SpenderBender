@@ -98,7 +98,8 @@ token. The browser warns once about the certificate, as no authority signed it: 
 fingerprint it shows (SHA-256) with the pin `spenben serve` prints, then accept it.
 
 - **Spending**: spending per month and group as a chart and a table, filtered by dates and
-  accounts, also as an Excel download. Groups come from `data/groups.toml` (see "Spending
+  accounts, also as an Excel download. Transfers between two of the selected accounts are
+  left out, if the bank format has an `iban` column. Groups come from `data/groups.toml` (see "Spending
   report"), read on every page load.
 - **Receipts**: all receipts with their status and bank line; upload photos here too. A
   receipt's page shows the photo, the items found and the text they were read from. Fixing

@@ -8,3 +8,4 @@ comma_delimiter = false
 "Buchungsdatum" = "date"
 "Betrag (.*)" = "amount"
 "Verwendungszweck" = "description"
+"^IBAN$" = "iban"

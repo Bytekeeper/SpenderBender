@@ -41,7 +41,12 @@ create table if not exists statement (
     party2 text not null,
     description text not null,
     cents integer not null,
+    iban text not null,                 -- the other side's account, or empty
     cash integer not null default 0     -- 1 for a cash withdrawal
+);
+create table if not exists own_iban (
+    iban text primary key,
+    account text not null
 );
 create table if not exists link (
     receipt_id integer primary key references receipt(id) on delete cascade,
@@ -59,17 +64,19 @@ create table if not exists cash_use (
 -- a card payment with a readable receipt becomes its items, and a cash withdrawal becomes
 -- the cash receipts it paid plus the rest, spent without a receipt or still in the wallet.
 -- Receipts whose items don't add up count with their bank line or total instead, which still
--- names the receipt.
+-- names the receipt. transfer_to is the other account of a transfer between own accounts.
 create view if not exists spending as
 with card_linked as (
     select l.statement_id, r.id as receipt_id, r.status
     from link l join receipt r on r.id = l.receipt_id
 )
-select s.date, s.account, s.party1, s.party2, s.description as name, s.cents, c.receipt_id
+select s.date, s.account, s.party1, s.party2, s.description as name, s.cents, c.receipt_id,
+       (select o.account from own_iban o where o.iban = s.iban and o.account != s.account)
+           as transfer_to
 from statement s left join card_linked c on c.statement_id = s.id
 where s.cash = 0 and (c.status is null or c.status != 'ok')
 union all
-select s.date, s.account, s.party1, s.party2, i.name, -i.cents, c.receipt_id
+select s.date, s.account, s.party1, s.party2, i.name, -i.cents, c.receipt_id, null
 from card_linked c
 join statement s on s.id = c.statement_id
 join item i on i.receipt_id = c.receipt_id
@@ -77,23 +84,23 @@ where c.status = 'ok'
 union all
 select * from (
     select s.date, s.account, s.party1, s.party2, 'Cash without receipt' as name,
-           s.cents + coalesce(sum(u.cents), 0) as cents, null as receipt_id
+           s.cents + coalesce(sum(u.cents), 0) as cents, null as receipt_id, null
     from statement s left join cash_use u on u.statement_id = s.id
     where s.cash = 1
     group by s.id
 ) where cents != 0
 union all
-select r.date, 'cash', '', r.shop, i.name, -i.cents, r.id
+select r.date, 'cash', '', r.shop, i.name, -i.cents, r.id, null
 from receipt r join item i on i.receipt_id = r.id
 where r.payment = 'cash' and r.status = 'ok' and r.retaken = 0
 union all
-select r.date, 'cash', '', r.shop, r.shop, -r.total_cents, r.id
+select r.date, 'cash', '', r.shop, r.shop, -r.total_cents, r.id, null
 from receipt r
 where r.payment = 'cash' and r.status = 'unbalanced' and r.retaken = 0;
 ";
 
 /// Raise it with every change to SCHEMA; older databases are then rebuilt from the data folder.
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 /// Opens the database, or `None` if it was made for another SCHEMA and must be rebuilt.
 pub fn open(path: &Path) -> Result<Option<Connection>> {
@@ -125,6 +132,7 @@ pub fn recreate(conn: &Connection) -> Result<()> {
          drop table if exists link;
          drop table if exists item;
          drop table if exists statement;
+         drop table if exists own_iban;
          drop table if exists receipt;",
     )?;
     conn.execute_batch(SCHEMA)?;
@@ -194,6 +202,14 @@ pub fn put_receipt(conn: &Connection, stored: &StoredReceipt) -> Result<()> {
     mark_retakes(conn)
 }
 
+pub fn insert_own_iban(conn: &Connection, account: &str, iban: &str) -> Result<()> {
+    conn.execute(
+        "insert or ignore into own_iban (iban, account) values (?1, ?2)",
+        [iban, account],
+    )?;
+    Ok(())
+}
+
 pub fn insert_statement(
     conn: &Connection,
     account: &str,
@@ -201,8 +217,8 @@ pub fn insert_statement(
     row: &StatementRow,
 ) -> Result<()> {
     conn.execute(
-        "insert into statement (account, source, date, party1, party2, description, cents)
-         values (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "insert into statement (account, source, date, party1, party2, description, cents, iban)
+         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             account,
             source,
@@ -210,7 +226,8 @@ pub fn insert_statement(
             row.party1,
             row.party2,
             row.description,
-            row.cents
+            row.cents,
+            row.iban
         ],
     )?;
     Ok(())
