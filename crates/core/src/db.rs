@@ -58,16 +58,16 @@ create table if not exists cash_use (
 -- The bank lines, with receipts in place of the lines they explain, so nothing counts twice:
 -- a card payment with a readable receipt becomes its items, and a cash withdrawal becomes
 -- the cash receipts it paid plus the rest, spent without a receipt or still in the wallet.
--- Receipts whose items don't add up to the total count with their total instead.
+-- Receipts whose items don't add up count with their bank line or total instead, which still
+-- names the receipt.
 create view if not exists spending as
 with card_linked as (
     select l.statement_id, r.id as receipt_id, r.status
     from link l join receipt r on r.id = l.receipt_id
 )
-select s.date, s.account, s.party1, s.party2, s.description as name, s.cents, null as receipt_id
-from statement s
-where s.cash = 0
-  and not exists (select 1 from card_linked c where c.statement_id = s.id and c.status = 'ok')
+select s.date, s.account, s.party1, s.party2, s.description as name, s.cents, c.receipt_id
+from statement s left join card_linked c on c.statement_id = s.id
+where s.cash = 0 and (c.status is null or c.status != 'ok')
 union all
 select s.date, s.account, s.party1, s.party2, i.name, -i.cents, c.receipt_id
 from card_linked c
@@ -93,7 +93,7 @@ where r.payment = 'cash' and r.status = 'unbalanced' and r.retaken = 0;
 ";
 
 /// Raise it with every change to SCHEMA; older databases are then rebuilt from the data folder.
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 /// Opens the database, or `None` if it was made for another SCHEMA and must be rebuilt.
 pub fn open(path: &Path) -> Result<Option<Connection>> {

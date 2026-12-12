@@ -361,7 +361,7 @@ pub struct Transaction {
     pub text: String,
     pub cents: i64,
     pub group: String,
-    /// The photo ID of the receipt the line comes from.
+    /// The photo ID of the receipt for this line.
     pub receipt: Option<String>,
 }
 
@@ -426,7 +426,7 @@ fn for_each_line(
     mut each: impl FnMut(Record, &str, Option<&str>, Option<&str>),
 ) -> Result<()> {
     let mut stmt = conn.prepare(
-        "select s.date, s.account, s.party1, s.party2, s.name, s.cents, r.photo
+        "select s.date, s.account, s.party1, s.party2, s.name, s.cents, r.photo, r.status
          from spending s left join receipt r on r.id = s.receipt_id
          order by s.date",
     )?;
@@ -456,7 +456,9 @@ fn for_each_line(
             description: &name,
             amount: cents as f64 / 100.0,
         };
-        let item = photo.is_some().then_some(name.as_str());
+        // Only a receipt that adds up is split into items; otherwise the name isn't an item's.
+        let status: Option<String> = row.get(7)?;
+        let item = (status.as_deref() == Some("ok")).then_some(name.as_str());
         each(record, &account, item, photo.as_deref());
     }
     Ok(())

@@ -254,6 +254,31 @@ mod tests {
         }
     }
 
+    /// A receipt that doesn't add up leaves its bank line in place, which must still lead to it.
+    #[test]
+    fn bank_line_names_its_unbalanced_receipt() {
+        let conn = Connection::open_in_memory().unwrap();
+        db::recreate(&conn).unwrap();
+        conn.execute_batch(
+            "insert into receipt (id, photo, status, text_source, payment, total_cents)
+                 values (7, 'a.jpg', 'unbalanced', 'ocr', 'card', 300);
+             insert into item values (7, 0, null, 'Pfand', 100);
+             insert into statement values (1, 'giro', 'a.csv', '2026-11-24', 'Me', 'ALDI', 'Einkauf', -300, 0);
+             insert into statement values (2, 'giro', 'a.csv', '2026-11-25', 'Me', 'Landlord', 'Miete', -900, 0);
+             insert into link values (7, 1, 0);",
+        )
+        .unwrap();
+        let mut stmt = conn
+            .prepare("select cents, receipt_id from spending order by date")
+            .unwrap();
+        let lines: Vec<(i64, Option<i64>)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(lines, [(-300, Some(7)), (-900, None)]);
+    }
+
     /// A database from an older program version lacks columns; it is rebuilt from the files.
     #[test]
     fn rebuilds_an_old_database() {
