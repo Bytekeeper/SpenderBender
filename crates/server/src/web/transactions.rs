@@ -1,4 +1,4 @@
-//! The bank lines and receipt items behind the spending report, to see where money went.
+//! The bank lines with their receipts, and the lines behind an amount of the spending page.
 
 use super::spending::parse_filter;
 use super::{euro, logged_in};
@@ -12,10 +12,14 @@ use spenben_core::report;
 
 #[derive(Template)]
 #[template(path = "transactions.html")]
-struct TransactionsPage {
+struct LinesPage {
+    title: &'static str,
+    /// Where the filter form leads, which is this page.
+    path: &'static str,
     from: String,
     to: String,
-    group: String,
+    /// The group to show, empty for all; `None` on the page without groups.
+    group: Option<String>,
     /// Account name and whether it is selected.
     accounts: Vec<(String, bool)>,
     lines: Vec<Line>,
@@ -33,15 +37,34 @@ struct Line {
     receipt: Option<String>,
 }
 
-pub async fn page(
+/// Every bank line once, linked to its receipt.
+pub async fn bank(
     State(server): State<Shared>,
     headers: HeaderMap,
     RawQuery(query): RawQuery,
 ) -> Response {
-    if !logged_in(&server, &headers) {
+    respond(&server, &headers, query, false)
+}
+
+/// The bank lines and receipt items that add up to an amount of the spending page.
+pub async fn spending(
+    State(server): State<Shared>,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response {
+    respond(&server, &headers, query, true)
+}
+
+fn respond(
+    server: &Shared,
+    headers: &HeaderMap,
+    query: Option<String>,
+    spending: bool,
+) -> Response {
+    if !logged_in(server, headers) {
         return Redirect::to("/login").into_response();
     }
-    match transactions_page(&server, query.as_deref().unwrap_or("")) {
+    match lines_page(server, query.as_deref().unwrap_or(""), spending) {
         Ok(page) => super::page(StatusCode::OK, page),
         Err(e) => {
             eprintln!("Error: {e:#}");
@@ -50,19 +73,31 @@ pub async fn page(
     }
 }
 
-fn transactions_page(server: &Shared, query: &str) -> Result<TransactionsPage> {
+fn lines_page(server: &Shared, query: &str, spending: bool) -> Result<LinesPage> {
     let (filter, from, to) = parse_filter(query);
-    let group = form_urlencoded::parse(query.as_bytes())
-        .find(|(key, _)| key == "group")
-        .map(|(_, value)| value.into_owned())
-        .unwrap_or_default();
-    let (accounts, transactions) = report::accounts_and_transactions(
-        &server.dirs,
-        &filter,
-        Some(group.as_str()).filter(|g| !g.is_empty()),
-    )?;
-    let sum: i64 = transactions.iter().map(|t| t.cents).sum();
-    Ok(TransactionsPage {
+    let group = spending.then(|| {
+        form_urlencoded::parse(query.as_bytes())
+            .find(|(key, _)| key == "group")
+            .map(|(_, value)| value.into_owned())
+            .unwrap_or_default()
+    });
+    let (accounts, lines) = match &group {
+        Some(group) => report::spending_lines(
+            &server.dirs,
+            &filter,
+            Some(group.as_str()).filter(|g| !g.is_empty()),
+        )?,
+        None => report::bank_lines(&server.dirs, &filter)?,
+    };
+    let (title, path) = if spending {
+        ("Spending lines", "/spending/lines")
+    } else {
+        ("Transactions", "/transactions")
+    };
+    let sum: i64 = lines.iter().map(|l| l.cents).sum();
+    Ok(LinesPage {
+        title,
+        path,
         from,
         to,
         accounts: accounts
@@ -72,7 +107,7 @@ fn transactions_page(server: &Shared, query: &str) -> Result<TransactionsPage> {
                 (a, selected)
             })
             .collect(),
-        lines: transactions
+        lines: lines
             .into_iter()
             .map(|t| Line {
                 date: t.date.format("%d.%m.%Y").to_string(),

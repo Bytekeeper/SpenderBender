@@ -347,12 +347,15 @@ pub fn accounts_and_spending(
 ) -> Result<(Vec<String>, Option<Aggregate>)> {
     let groups = data_groups(dirs)?;
     store::read(dirs, |conn| {
-        Ok((accounts(conn)?, sum_spending(conn, groups, filter)?))
+        Ok((
+            accounts(conn, SPENDING)?,
+            sum_spending(conn, groups, filter)?,
+        ))
     })
 }
 
-/// One line of spending: a bank line, or a receipt item in place of its bank line.
-pub struct Transaction {
+/// A bank line, or a receipt item that counts in place of its bank line.
+pub struct Line {
     pub date: NaiveDate,
     pub account: String,
     /// Who was paid, or who paid.
@@ -360,42 +363,66 @@ pub struct Transaction {
     /// The bank line's description, or the item's name.
     pub text: String,
     pub cents: i64,
+    /// Empty for plain bank lines, as the items of one receipt can be in several groups.
     pub group: String,
     /// The photo ID of the receipt for this line.
     pub receipt: Option<String>,
 }
 
-/// The accounts to choose from, and the lines behind the spending report for the filter, by
-/// date. `group` limits them to one group of the report.
-pub fn accounts_and_transactions(
-    dirs: &Dirs,
-    filter: &Filter,
-    group: Option<&str>,
-) -> Result<(Vec<String>, Vec<Transaction>)> {
-    let mut groups = Groups::new(data_groups(dirs)?)?;
+/// The bank accounts to choose from, and the bank lines as the bank listed them, by date.
+pub fn bank_lines(dirs: &Dirs, filter: &Filter) -> Result<(Vec<String>, Vec<Line>)> {
     store::read(dirs, |conn| {
         let mut lines = Vec::new();
-        for_each_line(conn, filter, |record, account, item, receipt| {
-            let line_group = groups.group(&record, item);
-            if group.is_none_or(|g| g == line_group) {
-                lines.push(Transaction {
-                    date: record.date,
-                    account: account.to_string(),
-                    party: party(&record).to_string(),
-                    text: record.description.to_string(),
-                    cents: (record.amount * 100.0).round() as i64,
-                    group: line_group,
-                    receipt: receipt.map(|photo| photo.split('.').next().unwrap_or(photo).into()),
-                });
-            }
+        for_each_line(conn, BANK_LINES, filter, |record, account, _, receipt| {
+            lines.push(line(&record, account, String::new(), receipt));
         })?;
-        Ok((accounts(conn)?, lines))
+        Ok((accounts(conn, BANK_LINES)?, lines))
     })
 }
 
-/// Accounts in the database, including "cash" for cash receipts.
-fn accounts(conn: &Connection) -> Result<Vec<String>> {
-    let mut stmt = conn.prepare("select distinct account from spending order by account")?;
+/// The accounts to choose from, and the lines behind one group of the spending report, or
+/// behind all of them, by date.
+pub fn spending_lines(
+    dirs: &Dirs,
+    filter: &Filter,
+    group: Option<&str>,
+) -> Result<(Vec<String>, Vec<Line>)> {
+    let mut groups = Groups::new(data_groups(dirs)?)?;
+    store::read(dirs, |conn| {
+        let mut lines = Vec::new();
+        for_each_line(conn, SPENDING, filter, |record, account, item, receipt| {
+            let line_group = groups.group(&record, item);
+            if group.is_none_or(|g| g == line_group) {
+                lines.push(line(&record, account, line_group, receipt));
+            }
+        })?;
+        Ok((accounts(conn, SPENDING)?, lines))
+    })
+}
+
+fn line(record: &Record<'_>, account: &str, group: String, photo: Option<&str>) -> Line {
+    Line {
+        date: record.date,
+        account: account.to_string(),
+        party: party(record).to_string(),
+        text: record.description.to_string(),
+        cents: (record.amount * 100.0).round() as i64,
+        group,
+        receipt: photo.map(|photo| photo.split('.').next().unwrap_or(photo).into()),
+    }
+}
+
+/// The view with receipts in place of the bank lines they explain.
+const SPENDING: &str = "spending";
+/// The bank lines in the same columns.
+const BANK_LINES: &str = "(select s.date, s.account, s.party1, s.party2, s.description as name,
+    s.cents, l.receipt_id from statement s left join link l on l.statement_id = s.id)";
+
+/// Accounts in the lines; the spending view also has "cash" for cash receipts.
+fn accounts(conn: &Connection, lines: &str) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(&format!(
+        "select distinct account from {lines} order by account"
+    ))?;
     let accounts = stmt.query_map([], |row| row.get(0))?;
     Ok(accounts.collect::<rusqlite::Result<_>>()?)
 }
@@ -408,7 +435,7 @@ fn sum_spending(
 ) -> Result<Option<Aggregate>> {
     let mut groups = Groups::new(groups)?;
     let mut count = 0;
-    for_each_line(conn, filter, |record, _, item, _| {
+    for_each_line(conn, SPENDING, filter, |record, _, item, _| {
         groups.push(record, item);
         count += 1;
     })?;
@@ -422,14 +449,15 @@ fn sum_spending(
 /// the item name if the line is a receipt item, and the receipt's photo file.
 fn for_each_line(
     conn: &Connection,
+    lines: &str,
     filter: &Filter,
     mut each: impl FnMut(Record, &str, Option<&str>, Option<&str>),
 ) -> Result<()> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "select s.date, s.account, s.party1, s.party2, s.name, s.cents, r.photo, r.status
-         from spending s left join receipt r on r.id = s.receipt_id
+         from {lines} s left join receipt r on r.id = s.receipt_id
          order by s.date",
-    )?;
+    ))?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
         // A cash receipt whose date OCR missed belongs to no month; the receipt list shows it

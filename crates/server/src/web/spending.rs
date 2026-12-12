@@ -148,7 +148,7 @@ fn spending_page(server: &Shared, query: &str) -> Result<SpendingPage> {
     Ok(page)
 }
 
-/// The transactions page for one group and period, within the filter.
+/// The page with the lines for one group and period, within the filter.
 fn lines_link(
     group: &str,
     from: Option<NaiveDate>,
@@ -166,7 +166,7 @@ fn lines_link(
     for account in &filter.accounts {
         query.append_pair("account", account);
     }
-    format!("/transactions?{}", query.finish())
+    format!("/spending/lines?{}", query.finish())
 }
 
 fn fill(page: &mut SpendingPage, result: &Aggregate, filter: &Filter) -> Result<()> {

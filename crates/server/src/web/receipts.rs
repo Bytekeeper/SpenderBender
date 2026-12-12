@@ -43,7 +43,7 @@ struct EntryView {
     pending: bool,
     payment: String,
     bank_line: Option<String>,
-    /// The receipt's lines among all transactions of that day and account.
+    /// The transactions of the day and account of the receipt's bank line.
     transactions: Option<String>,
     retaken: bool,
 }
@@ -81,14 +81,10 @@ fn view(entry: &Entry) -> EntryView {
     }
 }
 
-/// Card receipts count on the day of their bank line, cash receipts on their own day.
+/// Only receipts matched to a bank line are among the transactions.
 fn transactions_link(entry: &Entry) -> Option<String> {
-    let counted = matches!(entry.status, Status::Ok | Status::Unbalanced) && !entry.retaken;
-    let (date, account) = match (&entry.bank_date, &entry.bank_account) {
-        (Some(date), Some(account)) => (date, account.as_str()),
-        _ if counted && entry.payment.as_deref() == Some("cash") => (entry.date.as_ref()?, "cash"),
-        _ => return None,
-    };
+    let date = entry.bank_date.as_ref()?;
+    let account = entry.bank_account.as_ref()?;
     let query = form_urlencoded::Serializer::new(String::new())
         .append_pair("from", date)
         .append_pair("to", date)

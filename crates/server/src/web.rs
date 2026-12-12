@@ -29,7 +29,8 @@ pub fn routes() -> Router<Shared> {
     Router::new()
         .route("/", get(spending::page))
         .route("/export.xlsx", get(spending::export))
-        .route("/transactions", get(transactions::page))
+        .route("/transactions", get(transactions::bank))
+        .route("/spending/lines", get(transactions::spending))
         .route("/accounts", get(accounts::page).post(accounts::create))
         .route(
             "/receipt-list",
