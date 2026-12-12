@@ -101,11 +101,13 @@ fingerprint it shows (SHA-256) with the pin `spenben serve` prints, then accept 
   accounts, also as an Excel download. Transfers between two of the selected accounts are
   left out, if the bank format has an `iban` column. Groups come from `data/groups.toml` (see "Spending
   report"), read on every page load.
-- **Groups**: sort payees into groups by clicking, largest amounts first. Payees whose names
-  start with the same two words follow automatically, unless you sorted such names into
-  different groups; a match on only the first word is a suggestion. A group can also be money
-  you saved, which isn't part of the spending total, or be left out. Kept in
-  `data/sorting.toml`; a click wins over `groups.toml`, which wins over similar names.
+- **Groups**: sort payees into groups by clicking, largest amounts first. Payments that
+  clearly fit what you or your rules sorted get their group by themselves; less clear ones
+  get a suggestion to confirm, both with the words they come from. Click on the number of
+  payments to sort them one by one, as with PayPal, which is one payee for many shops. A group
+  can also be money you saved, which isn't part of the spending total, or be left out. Kept in
+  `data/sorting.toml`. The order is: your click on a payment, your click on a payee,
+  `groups.toml`, automatic.
 - **Receipts**: all receipts with their status and bank line; upload photos here too. A
   receipt's page shows the photo, the items found and the text they were read from. Fixing
   a misread price or name in that text and saving reads the receipt again; the corrected
@@ -117,6 +119,11 @@ fingerprint it shows (SHA-256) with the pin `spenben serve` prints, then accept 
 - **Settings**: `groups.toml` and `links.toml` as text, checked before saving; a broken
   regular expression or a misspelled key is refused. Parties and receipt items without a
   group are listed next to the groups.
+
+`formats/words/` helps with sorting: common shops and words by section, short forms such as
+"Apo", and words that say nothing about a group. Once two payees of a section are in one of
+your groups, or a group has the section's name, the rest of the section follows. Add shops or
+another language there.
 
 New receipts and exports are linked to each other right away. A login lasts 30 days, or
 until the server restarts.

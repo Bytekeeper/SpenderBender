@@ -34,6 +34,7 @@ pub fn routes() -> Router<Shared> {
         .route("/spending/lines", get(transactions::spending))
         .route("/groups", get(groups::page))
         .route("/groups/payee", post(groups::sort_payee))
+        .route("/groups/payments", get(groups::payments))
         .route("/groups/type", post(groups::set_type))
         .route("/accounts", get(accounts::page).post(accounts::create))
         .route(

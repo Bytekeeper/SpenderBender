@@ -1,0 +1,38 @@
+{% macro payees(rows, heading, single) %}
+<div class="table">
+<table class="pure-table pure-table-horizontal">
+  <thead><tr><th>{{ heading }}</th><th>Payments</th><th>Amount</th><th>Group</th></tr></thead>
+  <tbody>
+    {% for row in rows %}
+    <tr>
+      <td>{{ row.title }}{% if !row.similar.is_empty() %}
+        <details><summary>and {{ row.similar.len() }} similar</summary>{% for name in row.similar %}{{ name }}<br>{% endfor %}</details>{% endif %}</td>
+      <td class="amount">{% if row.several %}<a href="/groups/payments?payee={{ row.payee|urlencode_strict }}" title="Sort them one by one">{{ row.payments }}</a>{% else %}{{ row.payments }}{% endif %}</td>
+      <td class="amount">{{ row.amount }}</td>
+      <td>
+        <form class="pure-form sort" method="post" action="/groups/payee">
+          <input type="hidden" name="payee" value="{{ row.payee }}">
+          <input type="hidden" name="keys" value="{{ row.keys }}">
+          <input type="hidden" name="single" value="{{ single }}">
+          <input type="text" name="group" list="groups" value="{{ row.group }}" aria-label="Group for {{ row.title }}" maxlength="60" required>
+          <button class="pure-button" type="submit">{% if row.suggested %}Confirm{% else %}Save{% endif %}</button>
+          {% if row.suggested %}<span class="note">suggested because of: {{ row.because }}</span>
+          {% else if !row.because.is_empty() %}<span class="note">because of: {{ row.because }}</span>
+          {% else if row.split && row.keys.is_empty() %}<span class="note">for all payments you didn't sort one by one</span>{% endif %}
+        </form>
+        {% if row.removable %}
+        <form class="sort" method="post" action="/groups/payee">
+          <input type="hidden" name="payee" value="{{ row.payee }}">
+          <input type="hidden" name="keys" value="{{ row.keys }}">
+          <input type="hidden" name="single" value="{{ single }}">
+          <input type="hidden" name="group" value="">
+          <button class="pure-button" type="submit">Take back</button>
+        </form>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endmacro %}

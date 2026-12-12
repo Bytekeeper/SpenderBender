@@ -1,10 +1,10 @@
-//! Payees the user sorted into groups by clicking, and what follows from that for others.
+//! Payees and payments the user sorted into groups by clicking.
 //! Kept in `data/sorting.toml`, apart from the hand-written `groups.toml`.
 
 use crate::store::{read_toml, Dirs};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 const FILE: &str = "sorting.toml";
@@ -14,6 +14,8 @@ const FILE: &str = "sorting.toml";
 pub struct Sorting {
     /// Group by payee name, in lowercase.
     pub payees: BTreeMap<String, String>,
+    /// Groups of payments sorted on their own, by payee and `learn::payment_key`.
+    pub payments: BTreeMap<String, BTreeMap<String, String>>,
     /// Groups that aren't normal spending or income.
     pub types: BTreeMap<String, GroupType>,
 }
@@ -27,39 +29,6 @@ pub enum GroupType {
     Ignored,
 }
 
-/// The first two words, as shops add branch numbers and towns to their name. Empty if the
-/// name has no words, which is never alike.
-pub(crate) fn alike_key(payee: &str) -> String {
-    words(payee).take(2).collect::<Vec<_>>().join(" ")
-}
-
-pub(crate) fn first_word(payee: &str) -> Option<&str> {
-    words(payee).next()
-}
-
-/// Digits and short parts differ between branches of a shop, so they don't count as words.
-fn words(payee: &str) -> impl Iterator<Item = &str> {
-    payee
-        .split(|c: char| !c.is_alphabetic())
-        .filter(|w| w.chars().count() > 2)
-}
-
-impl Sorting {
-    /// Groups for payees with a name like the sorted ones. Payees that are alike but were
-    /// sorted into different groups say nothing about others.
-    pub(crate) fn learned(&self) -> HashMap<String, String> {
-        let mut groups: HashMap<String, BTreeSet<&String>> = HashMap::new();
-        for (payee, group) in &self.payees {
-            groups.entry(alike_key(payee)).or_default().insert(group);
-        }
-        groups
-            .into_iter()
-            .filter(|(key, groups)| !key.is_empty() && groups.len() == 1)
-            .filter_map(|(key, groups)| Some((key, groups.first()?.to_string())))
-            .collect()
-    }
-}
-
 pub fn load(dirs: &Dirs) -> Result<Sorting> {
     let path = dirs.data.join(FILE);
     if path.exists() {
@@ -71,10 +40,7 @@ pub fn load(dirs: &Dirs) -> Result<Sorting> {
 
 /// Puts the payee into the group, or takes it out again if the group is empty.
 pub fn sort_payee(dirs: &Dirs, payee: &str, group: &str) -> Result<()> {
-    let (payee, group) = (payee.to_lowercase(), group.trim());
-    if group.chars().count() > 60 {
-        bail!("Use up to 60 characters for the group");
-    }
+    let (payee, group) = (payee.to_lowercase(), checked(group)?);
     change(dirs, |sorting| {
         if group.is_empty() {
             sorting.payees.remove(&payee);
@@ -82,6 +48,32 @@ pub fn sort_payee(dirs: &Dirs, payee: &str, group: &str) -> Result<()> {
             sorting.payees.insert(payee, group.to_string());
         }
     })
+}
+
+/// Like `sort_payee`, but only for the payments with these keys.
+pub fn sort_payments(dirs: &Dirs, payee: &str, keys: &[&str], group: &str) -> Result<()> {
+    let (payee, group) = (payee.to_lowercase(), checked(group)?);
+    change(dirs, |sorting| {
+        let payments = sorting.payments.entry(payee.clone()).or_default();
+        for key in keys {
+            if group.is_empty() {
+                payments.remove(*key);
+            } else {
+                payments.insert(key.to_string(), group.to_string());
+            }
+        }
+        if payments.is_empty() {
+            sorting.payments.remove(&payee);
+        }
+    })
+}
+
+fn checked(group: &str) -> Result<&str> {
+    let group = group.trim();
+    if group.chars().count() > 60 {
+        bail!("Use up to 60 characters for the group");
+    }
+    Ok(group)
 }
 
 /// `None` makes it a normal group for spending and income.

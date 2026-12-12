@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Payments · SpenderBender{% endblock %}
+{% import "payees.html" as table %}
+{% block content %}
+<h1>Payments: {{ payee }}</h1>
+{% if let Some(message) = message %}<p class="message">{{ message }}</p>{% endif %}
+{% if let Some(error) = error %}<p class="error">{{ error }}</p>{% endif %}
+<datalist id="groups">{% for (group, _) in groups %}<option value="{{ group }}"></option>{% endfor %}</datalist>
+<p>A group you choose here wins over the payee's group. Payments whose text differs only in dates
+and numbers are one row and stay together. <a href="/groups">Back to all payees</a></p>
+{% call table::payees(rows, "Text", true) %}{% endcall %}
+{% endblock %}

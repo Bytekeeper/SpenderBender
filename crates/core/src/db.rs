@@ -64,7 +64,8 @@ create table if not exists cash_use (
 -- a card payment with a readable receipt becomes its items, and a cash withdrawal becomes
 -- the cash receipts it paid plus the rest, spent without a receipt or still in the wallet.
 -- Receipts whose items don't add up count with their bank line or total instead, which still
--- names the receipt. transfer_to is the other account of a transfer between own accounts.
+-- names the receipt. transfer_to is the other account of a transfer between own accounts,
+-- bank_text the description of the bank line also where name is an item.
 create view if not exists spending as
 with card_linked as (
     select l.statement_id, r.id as receipt_id, r.status
@@ -72,11 +73,12 @@ with card_linked as (
 )
 select s.date, s.account, s.party1, s.party2, s.description as name, s.cents, c.receipt_id,
        (select o.account from own_iban o where o.iban = s.iban and o.account != s.account)
-           as transfer_to
+           as transfer_to,
+       s.description as bank_text
 from statement s left join card_linked c on c.statement_id = s.id
 where s.cash = 0 and (c.status is null or c.status != 'ok')
 union all
-select s.date, s.account, s.party1, s.party2, i.name, -i.cents, c.receipt_id, null
+select s.date, s.account, s.party1, s.party2, i.name, -i.cents, c.receipt_id, null, s.description
 from card_linked c
 join statement s on s.id = c.statement_id
 join item i on i.receipt_id = c.receipt_id
@@ -84,23 +86,24 @@ where c.status = 'ok'
 union all
 select * from (
     select s.date, s.account, s.party1, s.party2, 'Cash without receipt' as name,
-           s.cents + coalesce(sum(u.cents), 0) as cents, null as receipt_id, null
+           s.cents + coalesce(sum(u.cents), 0) as cents, null as receipt_id, null,
+           s.description
     from statement s left join cash_use u on u.statement_id = s.id
     where s.cash = 1
     group by s.id
 ) where cents != 0
 union all
-select r.date, 'cash', '', r.shop, i.name, -i.cents, r.id, null
+select r.date, 'cash', '', r.shop, i.name, -i.cents, r.id, null, ''
 from receipt r join item i on i.receipt_id = r.id
 where r.payment = 'cash' and r.status = 'ok' and r.retaken = 0
 union all
-select r.date, 'cash', '', r.shop, r.shop, -r.total_cents, r.id, null
+select r.date, 'cash', '', r.shop, r.shop, -r.total_cents, r.id, null, ''
 from receipt r
 where r.payment = 'cash' and r.status = 'unbalanced' and r.retaken = 0;
 ";
 
 /// Raise it with every change to SCHEMA; older databases are then rebuilt from the data folder.
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 /// Opens the database, or `None` if it was made for another SCHEMA and must be rebuilt.
 pub fn open(path: &Path) -> Result<Option<Connection>> {

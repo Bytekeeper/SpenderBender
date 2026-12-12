@@ -1,0 +1,92 @@
+# Words that help to sort bank lines into groups. Write them as people do; upper case and
+# umlauts don't matter. They match whole words only, so "apo" doesn't match "Apollo".
+
+# Say nothing about the group.
+common = [
+    "gmbh", "mbh", "ag", "kg", "ohg", "gbr", "ug", "eg", "ev", "co", "kgaa", "inc", "ltd", "sarl", "cie", "sca",
+    "der", "die", "das", "und", "für", "von", "vom", "bei", "mit", "den", "dem", "des", "zum", "zur", "im", "in", "am", "an",
+    "ihr", "ihre", "ihren", "einkauf", "sagt", "danke", "dankt", "vielen", "dank",
+    "sepa", "lastschrift", "basislastschrift", "überweisung", "gutschrift", "dauerauftrag", "debitkartenumsatz",
+    "kartenzahlung", "girocard", "debitkarte", "visa", "mastercard", "kartenumsatz", "folgenr", "verfalld",
+    "mandat", "mandatsreferenz", "referenz", "kundennummer", "kundennr", "kunde", "kunden", "rechnung", "rechnungsnr",
+    "rechnungsnummer", "rgnr", "vertrag", "vertragsnummer", "nummer", "datum", "betrag", "zahlung", "abbuchung",
+    "eur", "euro", "iban", "bic", "end", "ref", "kd", "nr", "vk", "filiale", "fil", "markt", "deutschland", "germany",
+    "europe", "europa", "international", "deutsche", "deutscher", "group", "gruppe", "holding", "service", "services",
+    "payment", "payments", "online", "shop", "store", "handel", "handels", "vertrieb", "gesellschaft", "niederlassung", "paypal",
+    "stadt", "straße", "www", "com", "de", "http", "https",
+    "januar", "februar", "märz", "april", "mai", "juni", "juli", "august", "september", "oktober", "november", "dezember",
+]
+
+# Short forms and what they stand for.
+[short]
+"apo" = "apotheke"
+"vers" = "versicherung"
+"versich" = "versicherung"
+"krankenvers" = "krankenversicherung"
+"haftpfl" = "haftpflicht"
+"tankst" = "tankstelle"
+"bäck" = "bäckerei"
+"bäcker" = "bäckerei"
+"fleischer" = "fleischerei"
+"metzger" = "metzgerei"
+"gehaltsabr" = "gehalt"
+"zahnarztpr" = "zahnarztpraxis"
+"nk" = "nebenkosten"
+"stw" = "stadtwerke"
+"getr" = "getränke"
+
+# Shops and words that belong together. Once one payee of a section is in a group, the others
+# follow. Before that, the section's name is the suggested group.
+[sections]
+"Lebensmittel" = [
+    "rewe", "edeka", "aldi", "lidl", "netto", "netto marken discount", "penny", "kaufland", "norma", "tegut", "hit markt",
+    "globus", "marktkauf", "nahkauf", "alnatura", "denns", "denn s", "biomarkt", "bio company", "basic bio", "famila",
+    "combi", "wasgau", "nah und gut", "e center", "supermarkt", "lebensmittel", "getränke", "getränkemarkt", "trinkgut",
+    "fristo", "hofladen", "wochenmarkt", "naturkost", "reformhaus", "hellofresh", "flaschenpost", "picnic",
+]
+"Bäckerei" = ["bäckerei", "backhaus", "backstube", "konditorei", "backwerk", "kamps", "brothaus"]
+"Metzgerei" = ["metzgerei", "fleischerei", "wurstwaren"]
+"Drogerie" = ["dm", "dm drogerie", "rossmann", "müller drogerie", "budni", "budnikowsky", "douglas", "drogerie", "drogeriemarkt", "parfümerie"]
+"Apotheke" = ["apotheke", "shop apotheke", "docmorris", "medpex", "sanicare"]
+"Arzt" = ["arzt", "zahnarzt", "zahnarztpraxis", "praxis", "arztpraxis", "klinik", "klinikum", "krankenhaus", "physiotherapie", "optiker", "fielmann", "apollo optik", "hörgeräte", "sanitätshaus", "labor"]
+"Tanken" = ["aral", "shell", "esso", "jet tankstelle", "total energies", "totalenergies", "agip", "omv", "avia", "tankstelle", "hem tankstelle", "star tankstelle", "bft", "raiffeisen tankstelle", "tanken"]
+"Auto" = ["autohaus", "kfz werkstatt", "werkstatt", "atu", "reifen", "autowäsche", "waschanlage", "waschpark", "tüv", "dekra", "adac", "kfz steuer", "kraftfahrzeugsteuer"]
+"Parken" = ["parkhaus", "parken", "parkster", "easypark", "paybyphone", "apcoa", "contipark", "parkraum", "parkschein"]
+"Bahn und Bus" = ["deutsche bahn", "db vertrieb", "db fernverkehr", "bvg", "mvg", "hvv", "vvs", "rmv", "vrr", "kvb", "ssb ag", "flixbus", "flixtrain", "verkehrsbetriebe", "verkehrsverbund", "deutschlandticket", "deutschland ticket"]
+"Restaurant" = [
+    "restaurant", "gasthaus", "gasthof", "pizzeria", "ristorante", "trattoria", "osteria", "imbiss", "bistro", "café", "cafe", "eiscafe",
+    "gelateria", "brauhaus", "biergarten", "döner", "kebap", "kebab", "sushi", "burger", "mcdonalds", "mc donalds", "mcdonald s",
+    "burger king", "kfc", "subway", "starbucks", "vapiano", "nordsee", "lieferando", "wolt", "uber eats", "gastronomie", "kantine",
+]
+"Baumarkt" = ["bauhaus", "obi", "hornbach", "toom", "hagebau", "hagebaumarkt", "globus baumarkt", "hellweg", "baumarkt", "raiffeisen markt", "baywa", "sonderpreis baumarkt"]
+"Garten" = ["dehner", "pflanzen kölle", "gartencenter", "gärtnerei", "blumen", "floristik"]
+"Haustier" = ["fressnapf", "zooplus", "futterhaus", "tierarzt", "tierarztpraxis", "kleintierpraxis", "tierklinik", "zoohandlung"]
+"Möbel" = ["ikea", "xxxlutz", "möbel", "poco", "roller möbel", "höffner", "segmüller", "jysk", "dänisches bettenlager", "wayfair", "depot"]
+"Elektronik" = ["media markt", "mediamarkt", "saturn", "conrad", "cyberport", "notebooksbilliger", "alternate", "mindfactory", "reichelt", "expert", "euronics", "apple store", "gravis"]
+"Kleidung" = ["h&m", "c&a", "zalando", "zara", "uniqlo", "primark", "peek cloppenburg", "deichmann", "kik", "takko", "ernstings", "ernsting s", "about you", "esprit", "s oliver", "snipes", "görtz", "schuhe", "schuhhaus", "textil", "vinted", "tk maxx", "new yorker"]
+"Sport" = ["decathlon", "intersport", "sportscheck", "bergfreunde", "globetrotter", "fitness", "fitnessstudio", "mcfit", "fitx", "clever fit", "urban sports", "sportverein", "turnverein", "schwimmbad", "hallenbad", "freibad", "kletterhalle"]
+"Bücher" = ["thalia", "hugendubel", "buchhandlung", "bücher", "osiander", "medimops", "momox", "rebuy"]
+"Spielzeug" = ["smyths", "smyths toys", "spielwaren", "lego", "mytoys", "tonies"]
+"Spiele" = ["steam", "steamgames", "valve", "nintendo", "playstation", "xbox", "epic games", "gog"]
+"Streaming" = ["netflix", "spotify", "disney plus", "disney", "dazn", "audible", "deezer", "youtube", "wow tv", "sky deutschland", "joyn", "crunchyroll"]
+"Telefon und Internet" = ["telekom", "telekom deutschland", "vodafone", "telefonica", "o2", "1und1", "congstar", "aldi talk", "winsim", "drillisch", "klarmobil", "freenet", "unitymedia", "netcologne", "m net", "deutsche glasfaser", "mobilfunk"]
+"Rundfunk" = ["rundfunk ard zdf", "beitragsservice", "rundfunkbeitrag", "ard zdf dradio"]
+"Energie" = ["stadtwerke", "vattenfall", "e on", "eon", "enbw", "rwe", "eprimo", "yello", "lichtblick", "naturstrom", "tibber", "octopus energy", "ewe", "entega", "mainova", "strom", "erdgas", "gas abschlag", "stromabschlag", "heizöl", "fernwärme", "energie"]
+"Wohnen" = ["miete", "kaltmiete", "warmmiete", "hausgeld", "nebenkosten", "hausverwaltung", "wohnungsbau", "wohnbau", "vonovia", "deutsche wohnen", "grundsteuer", "müllgebühren", "abfallwirtschaft", "schornsteinfeger"]
+"Versicherung" = [
+    "versicherung", "versicherungen", "allianz", "huk coburg", "huk", "axa", "ergo", "devk", "lvm", "debeka", "signal iduna", "gothaer",
+    "generali", "cosmosdirekt", "cosmos", "hannoversche", "r+v", "vhv", "zurich", "württembergische", "wgv", "arag", "roland rechtsschutz",
+    "haftpflicht", "haftpflichtversicherung", "hausratversicherung", "krankenversicherung", "lebensversicherung", "rechtsschutz", "kfz versicherung", "nürnberger",
+]
+"Kinder" = ["kita", "kindergarten", "kindertagesstätte", "hort", "schule", "grundschule", "schulverein", "musikschule", "mensa", "ferienbetreuung"]
+"Friseur" = ["friseur", "frisör", "friseursalon", "coiffeur", "haarstudio", "barbershop"]
+"Reisen" = ["booking com", "airbnb", "hotel", "hostel", "jugendherberge", "ferienwohnung", "lufthansa", "ryanair", "eurowings", "easyjet", "condor", "tui", "check24 reise", "expedia", "campingplatz", "fewo direkt"]
+"Freizeit" = ["kino", "cinemaxx", "cineplex", "cinestar", "uci kinowelt", "theater", "museum", "zoo", "tierpark", "freizeitpark", "eventim", "ticketmaster", "bowling"]
+"Spenden" = ["spende", "unicef", "ärzte ohne grenzen", "greenpeace", "brot für die welt", "wwf", "betterplace", "caritas", "diakonie", "rotes kreuz"]
+"Post" = ["deutsche post", "dhl", "hermes", "dpd", "gls"]
+"Bank" = ["kontoführung", "kontoführungsgebühr", "kontoführungsentgelt", "entgelt", "entgeltabschluss", "rechnungsabschluss", "sollzinsen"]
+"Gehalt" = ["gehalt", "lohn", "lohn gehalt", "gehaltszahlung", "bezüge", "besoldung"]
+"Kindergeld" = ["kindergeld", "familienkasse"]
+"Steuern" = ["finanzamt", "einkommensteuer"]
+"Sparen" = ["sparplan", "trade republic", "scalable capital", "bausparkasse", "bausparen", "schwäbisch hall", "wüstenrot", "lbs", "tagesgeld", "depotübertrag", "wertpapierkauf"]
+"Kredit" = ["darlehen", "tilgung", "kreditrate", "baufinanzierung", "ratenkredit"]

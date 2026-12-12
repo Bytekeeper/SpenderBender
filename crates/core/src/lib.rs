@@ -4,6 +4,7 @@
 pub mod db;
 pub mod export;
 pub mod import;
+mod learn;
 pub mod link;
 pub mod receipts;
 pub mod report;

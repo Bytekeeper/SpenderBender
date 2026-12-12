@@ -2,7 +2,8 @@
 //! parties and receipt item names to group names.
 
 use crate::import::{import, ImportConfig, Record};
-use crate::sorting::{self, alike_key, first_word, GroupType, Sorting};
+use crate::learn::{alike_key, payment_key, Example, Learner, Words};
+use crate::sorting::{self, GroupType, Sorting};
 use crate::{store, Dirs};
 use ahash::AHashMap;
 use anyhow::{anyhow, Context, Result};
@@ -116,17 +117,29 @@ fn party<'r>(record: &Record<'r>) -> &'r str {
 /// Why a payee is in its group, strongest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortedBy {
+    /// The user sorted this payment.
+    Payment,
+    /// The user sorted the payee.
     User,
     /// A line in `groups.toml`.
     Rule,
-    /// The user sorted payees with a similar name.
-    Alike,
+    /// It shares enough words with sorted payments.
+    Learned,
+    /// Only a guess for the user to confirm; the payment has no group yet.
+    Suggested,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sorted {
+    pub group: String,
+    pub by: SortedBy,
+    /// The words a guess comes from, else empty.
+    pub because: String,
 }
 
 struct Groups {
     sorting: Sorting,
-    /// Groups by `alike_key`.
-    learned: HashMap<String, String>,
+    learner: Learner,
     ignored_groups: BTreeSet<String>,
     group_matchers: Vec<(Regex, String)>,
     item_matchers: Vec<(Regex, String)>,
@@ -141,7 +154,7 @@ struct Groups {
 impl Groups {
     fn new(config: GroupConfig, sorting: Sorting) -> Result<Self> {
         Ok(Self {
-            learned: sorting.learned(),
+            learner: Learner::default(),
             sorting,
             ignored_groups: Default::default(),
             group_matchers: matchers(&config.parties)?,
@@ -155,12 +168,67 @@ impl Groups {
         })
     }
 
-    /// `item` is the name of a receipt item that replaces part of a bank line.
-    fn push(&mut self, record: Record<'_>, item: Option<&str>) {
+    /// Learns from all payments, whatever is shown later, so a payment's group doesn't depend
+    /// on the filter.
+    fn learn(&mut self, conn: &Connection, words: Words) -> Result<()> {
+        let mut payees: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for payee in self.sorting.payees.keys() {
+            payees.entry(payee.clone()).or_default();
+        }
+        for_each_line(conn, SPENDING, &Filter::default(), |line| {
+            let keys = payees
+                .entry(party(&line.record).to_lowercase())
+                .or_default();
+            keys.insert(payment_key(line.bank_text));
+        })?;
+        let mut examples = Vec::new();
+        for (payee, keys) in &payees {
+            let own = self.sorting.payments.get(payee);
+            examples.push(Example {
+                payee,
+                descriptions: keys
+                    .iter()
+                    .filter(|key| !own.is_some_and(|own| own.contains_key(*key)))
+                    .map(String::as_str)
+                    .collect(),
+                group: self.payee_group(payee).map(|(group, _)| group),
+                single: false,
+            });
+        }
+        for (payee, payments) in &self.sorting.payments {
+            for (key, group) in payments {
+                examples.push(Example {
+                    payee,
+                    descriptions: vec![key],
+                    group: Some(group),
+                    single: true,
+                });
+            }
+        }
+        let groups = self.known_groups();
+        self.learner = Learner::new(words, &examples, &groups);
+        Ok(())
+    }
+
+    /// All groups from rules and clicks.
+    fn known_groups(&self) -> BTreeSet<String> {
+        let rules = self.group_matchers.iter().chain(&self.item_matchers);
+        let payments = self.sorting.payments.values().flat_map(|p| p.values());
+        rules
+            .map(|(_, group)| group)
+            .chain(self.sorting.payees.values())
+            .chain(payments)
+            .cloned()
+            .collect()
+    }
+
+    /// `item` is the name of a receipt item that replaces part of a bank line, `bank_text` the
+    /// description of that line.
+    fn push(&mut self, record: Record<'_>, item: Option<&str>, bank_text: &str) {
         // Ignored lines still belong to the period, which the monthly average depends on.
         self.start = self.start.min(record.date);
         self.end = self.end.max(record.date);
-        let key = self.group(&record, item);
+        let key = self.group(&record, item, bank_text);
         let month = self.stats_monthly.entry(record.date.into()).or_default();
         if self.sorting.types.get(&key) == Some(&GroupType::Ignored) {
             self.ignored_groups.insert(key);
@@ -170,22 +238,54 @@ impl Groups {
         *self.stats_summary.entry(key).or_insert(0.0) += record.amount;
     }
 
-    /// `party` in lowercase.
-    fn party_group(&self, party: &str) -> Option<(String, SortedBy)> {
-        if let Some(group) = self.sorting.payees.get(party) {
-            return Some((group.clone(), SortedBy::User));
+    /// The group for all payments of a payee, by click or rule. `payee` in lowercase.
+    fn payee_group(&self, payee: &str) -> Option<(&str, SortedBy)> {
+        if let Some(group) = self.sorting.payees.get(payee) {
+            return Some((group, SortedBy::User));
         }
-        if let Some((_, group)) = self.group_matchers.iter().find(|(r, _)| r.is_match(party)) {
-            return Some((group.clone(), SortedBy::Rule));
-        }
-        let group = self.learned.get(&alike_key(party))?;
-        Some((group.clone(), SortedBy::Alike))
+        let (_, group) = self
+            .group_matchers
+            .iter()
+            .find(|(r, _)| r.is_match(payee))?;
+        Some((group, SortedBy::Rule))
+    }
+
+    /// `payee` in lowercase.
+    fn sorted(&self, payee: &str, bank_text: &str) -> Option<Sorted> {
+        let own = self.sorting.payments.get(payee);
+        let (group, by) = match own.and_then(|own| own.get(&payment_key(bank_text))) {
+            Some(group) => (group.as_str(), SortedBy::Payment),
+            None => match self.payee_group(payee) {
+                Some(found) => found,
+                None => {
+                    let guess = self.learner.guess(payee, bank_text)?;
+                    let by = if guess.certain {
+                        SortedBy::Learned
+                    } else {
+                        SortedBy::Suggested
+                    };
+                    return Some(Sorted {
+                        group: guess.group,
+                        by,
+                        because: guess.because,
+                    });
+                }
+            },
+        };
+        Some(Sorted {
+            group: group.to_string(),
+            by,
+            because: String::new(),
+        })
     }
 
     /// The item's group, else the party's group, else the party itself.
-    fn group(&mut self, record: &Record<'_>, item: Option<&str>) -> String {
+    fn group(&mut self, record: &Record<'_>, item: Option<&str>, bank_text: &str) -> String {
         let party = party(record).to_lowercase();
-        let party_group = self.party_group(&party).map(|(group, _)| group);
+        let party_group = self
+            .sorted(&party, bank_text)
+            .filter(|sorted| sorted.by != SortedBy::Suggested)
+            .map(|sorted| sorted.group);
         let item_group = item.and_then(|name| {
             let name = name.to_lowercase();
             self.item_matchers
@@ -362,14 +462,16 @@ pub fn load_groups(path: &Path) -> Result<GroupConfig> {
 
 /// The groups of the data folder, from `groups.toml` and `sorting.toml`; without them every
 /// party is its own group.
-fn data_groups(dirs: &Dirs) -> Result<Groups> {
+fn data_groups(dirs: &Dirs, conn: &Connection) -> Result<Groups> {
     let path = dirs.data.join("groups.toml");
     let config = if path.exists() {
         load_groups(&path)?
     } else {
         GroupConfig::default()
     };
-    Groups::new(config, sorting::load(dirs)?)
+    let mut groups = Groups::new(config, sorting::load(dirs)?)?;
+    groups.learn(conn, Words::load(dirs)?)?;
+    Ok(groups)
 }
 
 /// Spending in the database, grouped by `groups`, or by `data/groups.toml` if `None`.
@@ -379,12 +481,13 @@ pub fn spending(
     groups: Option<GroupConfig>,
     filter: &Filter,
 ) -> Result<Option<Aggregate>> {
+    let conn = store::open_db(dirs)?;
     let groups = match groups {
         // The given file decides alone, so the result doesn't depend on clicks in the browser.
         Some(groups) => Groups::new(groups, Sorting::default())?,
-        None => data_groups(dirs)?,
+        None => data_groups(dirs, &conn)?,
     };
-    sum_spending(&store::open_db(dirs)?, groups, filter)
+    sum_spending(&conn, groups, filter)
 }
 
 /// The accounts to choose from, and the spending for the filter, from the same state of
@@ -393,25 +496,28 @@ pub fn accounts_and_spending(
     dirs: &Dirs,
     filter: &Filter,
 ) -> Result<(Vec<String>, Option<Aggregate>)> {
-    let groups = data_groups(dirs)?;
     store::read(dirs, |conn| {
         Ok((
             accounts(conn, SPENDING)?,
-            sum_spending(conn, groups, filter)?,
+            sum_spending(conn, data_groups(dirs, conn)?, filter)?,
         ))
     })
 }
 
-/// Payees with similar names that are, or should be, in one group.
+/// Payments of a payee, or of payees with similar names, that are or should be in one group.
 pub struct Payee {
     /// The names in lowercase, the one with the most money first.
     pub names: Vec<String>,
+    /// The bank's text of one of the payments.
+    pub text: String,
     /// Purchases and other payments; a receipt counts once, not once per item.
     pub payments: usize,
     pub cents: i64,
-    pub group: Option<(String, SortedBy)>,
-    /// The group of payees that share only the first word, for the user to confirm.
-    pub suggestion: Option<String>,
+    pub sorted: Option<Sorted>,
+    /// The `payment_key`s of these payments.
+    pub keys: BTreeSet<String>,
+    /// Whether other payments of the payee have another group or none.
+    pub split: bool,
 }
 
 /// Everything the page for sorting payees shows.
@@ -423,81 +529,117 @@ pub struct Payees {
 }
 
 pub fn payees(dirs: &Dirs) -> Result<Payees> {
-    let groups = data_groups(dirs)?;
-    // Name to payments and cents.
-    let mut names: BTreeMap<String, (usize, i64)> = BTreeMap::new();
     store::read(dirs, |conn| {
-        let mut receipts = HashSet::new();
-        for_each_line(
-            conn,
-            SPENDING,
-            &Filter::default(),
-            |record, _, _, receipt| {
-                let entry = names.entry(party(&record).to_lowercase()).or_default();
-                if receipt.is_none_or(|r| receipts.insert(r.to_string())) {
-                    entry.0 += 1;
-                }
-                entry.1 += (record.amount * 100.0).round() as i64;
-            },
-        )
-    })?;
-    Ok(collect_payees(&groups, names))
+        let groups = data_groups(dirs, conn)?;
+        let mut rows = payments(conn, &groups)?;
+        // One row for all payments of a payee that are sorted alike.
+        rows = merge(rows, |row| {
+            let sorted = row.sorted.as_ref();
+            Some((
+                row.names[0].clone(),
+                sorted.map(|s| (s.group.clone(), s.by as u8)),
+            ))
+        });
+        let mut per_payee: HashMap<String, usize> = HashMap::new();
+        for row in &rows {
+            *per_payee.entry(row.names[0].clone()).or_default() += 1;
+        }
+        for row in &mut rows {
+            row.split = per_payee[&row.names[0]] > 1;
+        }
+        // A click on one of the unsorted names sorts similar ones too, unless the user
+        // already sorted such names differently.
+        rows = merge(rows, |row| {
+            let key = alike_key(&row.names[0]);
+            let open = row
+                .sorted
+                .as_ref()
+                .is_none_or(|s| s.by == SortedBy::Suggested);
+            let group = row.sorted.as_ref().map(|s| s.group.clone());
+            (open && !row.split && !key.is_empty() && !groups.learner.knows(&key))
+                .then_some((key, group))
+        });
+        Ok(Payees {
+            payees: rows,
+            groups: group_types(&groups),
+        })
+    })
 }
 
-fn collect_payees(groups: &Groups, names: BTreeMap<String, (usize, i64)>) -> Payees {
-    let mut all_groups: BTreeMap<String, Option<GroupType>> = BTreeMap::new();
-    let in_use = groups.group_matchers.iter().chain(&groups.item_matchers);
-    for group in in_use.map(|(_, g)| g).chain(groups.sorting.payees.values()) {
-        all_groups.insert(group.clone(), groups.sorting.types.get(group).copied());
-    }
-    let mut by_first_word: HashMap<&str, BTreeSet<String>> = HashMap::new();
-    for name in names.keys() {
-        if let (Some(word), Some((group, _))) = (first_word(name), groups.party_group(name)) {
-            by_first_word.entry(word).or_default().insert(group);
+/// The payments of one payee, those that differ only in dates and numbers as one.
+pub fn payee_payments(dirs: &Dirs, payee: &str) -> Result<Payees> {
+    store::read(dirs, |conn| {
+        let groups = data_groups(dirs, conn)?;
+        let mut payees = payments(conn, &groups)?;
+        payees.retain(|p| p.names[0] == payee.to_lowercase());
+        Ok(Payees {
+            payees,
+            groups: group_types(&groups),
+        })
+    })
+}
+
+fn group_types(groups: &Groups) -> BTreeMap<String, Option<GroupType>> {
+    let types = &groups.sorting.types;
+    let known = groups.known_groups().into_iter();
+    known.map(|g| (g.clone(), types.get(&g).copied())).collect()
+}
+
+/// One row per payee and `payment_key`, largest amounts first.
+fn payments(conn: &Connection, groups: &Groups) -> Result<Vec<Payee>> {
+    let mut rows: BTreeMap<(String, String), Payee> = BTreeMap::new();
+    let mut receipts = HashSet::new();
+    for_each_line(conn, SPENDING, &Filter::default(), |line| {
+        let name = party(&line.record).to_lowercase();
+        let key = payment_key(line.bank_text);
+        let row = rows
+            .entry((name.clone(), key.clone()))
+            .or_insert_with(|| Payee {
+                sorted: groups.sorted(&name, line.bank_text),
+                names: vec![name],
+                text: line.bank_text.to_string(),
+                payments: 0,
+                cents: 0,
+                keys: BTreeSet::from([key]),
+                split: false,
+            });
+        if line.receipt.is_none_or(|r| receipts.insert(r.to_string())) {
+            row.payments += 1;
         }
-    }
-    // Sorted differently by the user, similar names no longer belong together.
-    let disputed: HashSet<String> = groups
-        .sorting
-        .payees
-        .keys()
-        .map(|p| alike_key(p))
-        .filter(|key| !groups.learned.contains_key(key))
-        .collect();
-    let mut payees: Vec<Payee> = Vec::new();
-    let mut unsorted: HashMap<String, usize> = HashMap::new();
-    let mut by_money: Vec<_> = names.iter().collect();
-    by_money.sort_by_key(|(_, (_, cents))| -cents.abs());
-    for (name, (payments, cents)) in by_money {
-        let group = groups.party_group(name);
-        let key = alike_key(name);
-        if group.is_none() && !key.is_empty() && !disputed.contains(&key) {
-            if let Some(i) = unsorted.get(&key) {
-                let payee = &mut payees[*i];
-                payee.names.push(name.clone());
-                payee.payments += payments;
-                payee.cents += cents;
+        row.cents += (line.record.amount * 100.0).round() as i64;
+    })?;
+    let mut rows: Vec<_> = rows.into_values().collect();
+    rows.sort_by_key(|row| -row.cents.abs());
+    Ok(rows)
+}
+
+/// Joins the rows with the same key; those without one stay as they are.
+fn merge<K: std::hash::Hash + Eq>(
+    rows: Vec<Payee>,
+    key: impl Fn(&Payee) -> Option<K>,
+) -> Vec<Payee> {
+    let mut merged: Vec<Payee> = Vec::new();
+    let mut places: HashMap<K, usize> = HashMap::new();
+    for row in rows {
+        if let Some(key) = key(&row) {
+            if let Some(place) = places.get(&key) {
+                let into = &mut merged[*place];
+                for name in row.names {
+                    if !into.names.contains(&name) {
+                        into.names.push(name);
+                    }
+                }
+                into.payments += row.payments;
+                into.cents += row.cents;
+                into.keys.extend(row.keys);
                 continue;
             }
-            unsorted.insert(key, payees.len());
+            places.insert(key, merged.len());
         }
-        let suggestion = first_word(name)
-            .and_then(|word| by_first_word.get(word))
-            .filter(|groups| group.is_none() && groups.len() == 1)
-            .and_then(|groups| groups.first().cloned());
-        payees.push(Payee {
-            names: vec![name.clone()],
-            payments: *payments,
-            cents: *cents,
-            group,
-            suggestion,
-        });
+        merged.push(row);
     }
-    payees.sort_by_key(|p| -p.cents.abs());
-    Payees {
-        payees,
-        groups: all_groups,
-    }
+    merged.sort_by_key(|row| -row.cents.abs());
+    merged
 }
 
 /// A bank line, or a receipt item that counts in place of its bank line.
@@ -519,8 +661,8 @@ pub struct Line {
 pub fn bank_lines(dirs: &Dirs, filter: &Filter) -> Result<(Vec<String>, Vec<Line>)> {
     store::read(dirs, |conn| {
         let mut lines = Vec::new();
-        for_each_line(conn, BANK_LINES, filter, |record, account, _, receipt| {
-            lines.push(line(&record, account, String::new(), receipt));
+        for_each_line(conn, BANK_LINES, filter, |l| {
+            lines.push(line(&l, String::new()));
         })?;
         Ok((accounts(conn, BANK_LINES)?, lines))
     })
@@ -533,28 +675,31 @@ pub fn spending_lines(
     filter: &Filter,
     group: Option<&str>,
 ) -> Result<(Vec<String>, Vec<Line>)> {
-    let mut groups = data_groups(dirs)?;
     store::read(dirs, |conn| {
+        let mut groups = data_groups(dirs, conn)?;
         let mut lines = Vec::new();
-        for_each_line(conn, SPENDING, filter, |record, account, item, receipt| {
-            let line_group = groups.group(&record, item);
+        for_each_line(conn, SPENDING, filter, |l| {
+            let line_group = groups.group(&l.record, l.item, l.bank_text);
             if group.is_none_or(|g| g == line_group) {
-                lines.push(line(&record, account, line_group, receipt));
+                lines.push(line(&l, line_group));
             }
         })?;
         Ok((accounts(conn, SPENDING)?, lines))
     })
 }
 
-fn line(record: &Record<'_>, account: &str, group: String, photo: Option<&str>) -> Line {
+fn line(line: &DbLine<'_>, group: String) -> Line {
+    let record = &line.record;
     Line {
         date: record.date,
-        account: account.to_string(),
+        account: line.account.to_string(),
         party: party(record).to_string(),
         text: record.description.to_string(),
         cents: (record.amount * 100.0).round() as i64,
         group,
-        receipt: photo.map(|photo| photo.split('.').next().unwrap_or(photo).into()),
+        receipt: line
+            .receipt
+            .map(|photo| photo.split('.').next().unwrap_or(photo).into()),
     }
 }
 
@@ -562,7 +707,8 @@ fn line(record: &Record<'_>, account: &str, group: String, photo: Option<&str>) 
 const SPENDING: &str = "spending";
 /// The bank lines in the same columns.
 const BANK_LINES: &str = "(select s.date, s.account, s.party1, s.party2, s.description as name,
-    s.cents, l.receipt_id, null as transfer_to from statement s left join link l on l.statement_id = s.id)";
+    s.cents, l.receipt_id, null as transfer_to,
+    s.description as bank_text from statement s left join link l on l.statement_id = s.id)";
 
 /// Accounts in the lines; the spending view also has "cash" for cash receipts.
 fn accounts(conn: &Connection, lines: &str) -> Result<Vec<String>> {
@@ -580,8 +726,8 @@ fn sum_spending(
     filter: &Filter,
 ) -> Result<Option<Aggregate>> {
     let mut count = 0;
-    for_each_line(conn, SPENDING, filter, |record, _, item, _| {
-        groups.push(record, item);
+    for_each_line(conn, SPENDING, filter, |line| {
+        groups.push(line.record, line.item, line.bank_text);
         count += 1;
     })?;
     if count == 0 {
@@ -590,17 +736,27 @@ fn sum_spending(
     groups.aggregate().map(Some)
 }
 
-/// Calls `each` with the spending lines that pass the filter, by date, with their account,
-/// the item name if the line is a receipt item, and the receipt's photo file.
+struct DbLine<'a> {
+    /// Its description is the item's name if the line is a receipt item.
+    record: Record<'a>,
+    account: &'a str,
+    item: Option<&'a str>,
+    /// The receipt's photo file.
+    receipt: Option<&'a str>,
+    /// The description of the bank line, empty for cash receipts.
+    bank_text: &'a str,
+}
+
+/// Calls `each` with the spending lines that pass the filter, by date.
 fn for_each_line(
     conn: &Connection,
     lines: &str,
     filter: &Filter,
-    mut each: impl FnMut(Record, &str, Option<&str>, Option<&str>),
+    mut each: impl FnMut(DbLine),
 ) -> Result<()> {
     let mut stmt = conn.prepare(&format!(
         "select s.date, s.account, s.party1, s.party2, s.name, s.cents, r.photo, r.status,
-            s.transfer_to
+            s.transfer_to, s.bank_text
          from {lines} s left join receipt r on r.id = s.receipt_id
          order by s.date",
     ))?;
@@ -641,7 +797,14 @@ fn for_each_line(
         // Only a receipt that adds up is split into items; otherwise the name isn't an item's.
         let status: Option<String> = row.get(7)?;
         let item = (status.as_deref() == Some("ok")).then_some(name.as_str());
-        each(record, &account, item, photo.as_deref());
+        let bank_text: String = row.get(9)?;
+        each(DbLine {
+            record,
+            account: &account,
+            item,
+            receipt: photo.as_deref(),
+            bank_text: &bank_text,
+        });
     }
     Ok(())
 }
@@ -653,7 +816,10 @@ pub fn statement_file(
     groups: GroupConfig,
 ) -> Result<Aggregate> {
     let mut groups = Groups::new(groups, Sorting::default())?;
-    import(file, format, |record| groups.push(record, None))?;
+    import(file, format, |record| {
+        let text = record.description;
+        groups.push(record, None, text)
+    })?;
     groups.aggregate()
 }
 
@@ -676,6 +842,7 @@ mod tests {
                     iban: "",
                 },
                 None,
+                "",
             );
         }
         let result = groups.aggregate().unwrap();
@@ -686,45 +853,46 @@ mod tests {
         assert_eq!(amounts, [-1.0, -2.0, -3.0, -4.0, -5.0, -6.0, -7.0]);
     }
 
-    /// A click sorts similar names too, until the user sorts one of them differently.
+    /// PayPal is one payee for many shops, so its payments need groups of their own.
     #[test]
-    fn sorts_similar_payees_after_one_click() {
-        let config = || toml::from_str("[parties]\n\"rewe\" = \"Food\"\n").unwrap();
-        let groups = |clicks: &[(&str, &str)]| {
-            let payees = clicks.iter().map(|(p, g)| (p.to_string(), g.to_string()));
-            let sorting = Sorting {
-                payees: payees.collect(),
-                ..Sorting::default()
-            };
-            Groups::new(config(), sorting).unwrap()
+    fn sorts_payments_of_one_payee_apart() {
+        let data = tempfile::tempdir().unwrap();
+        let dirs = Dirs {
+            data: data.path().to_path_buf(),
+            formats: concat!(env!("CARGO_MANIFEST_DIR"), "/../../formats").into(),
+            models: "unused".into(),
         };
-        let found = |groups: &Groups, party: &str| groups.party_group(party);
+        let mut csv =
+            "\"x\"\n\"\"\n\"\"\n\"\"\n\"Buchungsdatum\";\"Zahlungspflichtige*r\";\"Zahlungsempfänger*in\";\
+                       \"Verwendungszweck\";\"IBAN\";\"Betrag (€)\"\n"
+                .to_string();
+        for (day, shop) in [
+            (1, "Kissenwelt"),
+            (2, "Kissenwelt"),
+            (3, "Lampenwelt"),
+            (4, "Teeladen"),
+        ] {
+            csv += &format!("\"0{day}.11.26\";\"Me\";\"PayPal\";\"47{day}1 Einkauf bei {shop}\";\"\";\"-{day},00\"\n");
+        }
+        crate::statements::create_account(&dirs, "giro", "dkb_new").unwrap();
+        crate::statements::add_statement(&dirs, "giro", csv.as_bytes()).unwrap();
+        let sums = || -> Vec<(String, f64)> {
+            let result = spending(&dirs, None, &Filter::default()).unwrap().unwrap();
+            result.stats_summary
+        };
+        assert_eq!(sums(), [("paypal".to_string(), -10.0)]);
 
-        let one = groups(&[("baecker huber 0012", "Bakery"), ("rewe city", "Snacks")]);
-        let bakery = |by| Some(("Bakery".to_string(), by));
-        assert_eq!(found(&one, "baecker huber 0012"), bakery(SortedBy::User));
-        assert_eq!(
-            found(&one, "baecker huber//musterstadt"),
-            bakery(SortedBy::Alike)
-        );
-        assert_eq!(found(&one, "baecker maier"), None);
-        assert_eq!(found(&one, "4711"), None);
-        // A click beats a rule for that payee only; the rule stays stronger than similar names.
-        assert_eq!(found(&one, "rewe city").unwrap().0, "Snacks");
-        assert_eq!(found(&one, "rewe city 12").unwrap().1, SortedBy::Rule);
+        let key = payment_key("Einkauf bei Kissenwelt");
+        sorting::sort_payments(&dirs, "PayPal", &[&key], "Home").unwrap();
+        let home = ("Home".to_string(), -3.0);
+        assert_eq!(sums(), [("paypal".to_string(), -7.0), home.clone()]);
+        let rows = payees(&dirs).unwrap().payees;
+        assert_eq!((rows.len(), rows[0].payments, rows[0].split), (2, 2, true));
 
-        let two = groups(&[
-            ("baecker huber 0012", "Bakery"),
-            ("baecker huber cafe", "Cafe"),
-        ]);
-        assert_eq!(found(&two, "baecker huber//musterstadt"), None);
-
-        let names = ["baecker huber 1", "baecker maier 1", "baecker maier 2"];
-        let names = names.iter().map(|n| (n.to_string(), (1, -100))).collect();
-        let listed = collect_payees(&groups(&[("baecker huber 1", "Bakery")]), names).payees;
-        let maier = listed.iter().find(|p| p.group.is_none()).unwrap();
-        assert_eq!((listed.len(), maier.names.len(), maier.cents), (2, 2, -200));
-        assert_eq!(maier.suggestion.as_deref(), Some("Bakery"));
+        sorting::sort_payee(&dirs, "PayPal", "Online").unwrap();
+        assert_eq!(sums(), [("Online".to_string(), -7.0), home]);
+        sorting::sort_payments(&dirs, "PayPal", &[&key], "").unwrap();
+        assert_eq!(sums(), [("Online".to_string(), -10.0)]);
     }
 
     /// Money put aside isn't needed each month, and getting it back is no income.
@@ -750,7 +918,7 @@ mod tests {
                 amount,
                 iban: "",
             };
-            groups.push(record, None);
+            groups.push(record, None, "");
         }
         let result = groups.aggregate().unwrap();
         let overview = Overview::new(&result, 5);
@@ -823,7 +991,7 @@ mod tests {
                 amount,
                 iban: "",
             };
-            groups.push(record, None);
+            groups.push(record, None, "");
         };
         push(1, "Rent", -800.0);
         push(2, "Rent", -800.0);
