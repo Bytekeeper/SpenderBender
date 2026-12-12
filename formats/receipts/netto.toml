@@ -1,0 +1,14 @@
+name = "Netto"
+# Not just "Netto": other shops print that word in their tax summary.
+detect = '(?i)Netto\s+Marken.?Discount|NETTO.{0,2}ONLINE'
+# Deposits print "0,50*A". OCR often damages the tax class or drops the space before it.
+item = '^(?P<name>.*?\pL.*?\pL.*?)\s+(?P<price>-?\d+[,.]\d\d)[\s*]*((?P<tax>[AB])|[8n])?$'
+# Quantity or weight: "2 x 0,65" above the item, "0,872 kg x 1,99 EUR/kg" below it.
+sub_line = '(?i)^\d+([,.]\d+\s*kg)?\s*x\s*\d+[,.]\d\d(\s*EUR/kg)?(\s+(?P<price>-?\d+[,.]\d\d)[\s*]*((?P<tax>[AB])|[8n])?)?$'
+# "SUMME [50] 84,17" has the item count in brackets; the payment line repeats the total.
+total = '(?i)^(SUMME|Kartenzahlung|Bar)\s*(\[\d+\])?[^\d\pL]*(EUR\s+)?(?P<price>\d+[,.]\d\d)$'
+date = '(?P<date>\d\d\.\d\d\.(20)?\d\d)\b'
+date_format = "%d.%m.%Y"
+time = '\d\d\.\d\d\.(20)?\d\d\s+(?P<time>\d\d:\d\d)'
+card = '(?im)^Kartenzahlung\b'
+cash = '(?im)^Bar\b'
