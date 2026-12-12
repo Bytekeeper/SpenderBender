@@ -2,6 +2,8 @@ name = "EDEKA"
 detect = '(?i)\bEDEKA\b'
 # A quantity sits between name and price: "TEEKANNE GLUE 1,59 € x 2 3,18 A". Some items print no tax class.
 item = '^(?P<name>.*?\pL.*?\pL.*?)\s+(?:\d+[,.]\d\d\s*€?\s*[xX]\s*\d+\s+)?(?P<price>-?\d+[,.]\d\d-?)(\s*(?P<tax>[AB]))?$'
+# The item count "Posten: 5" isn't an item, even if OCR puts a stray price next to it.
+sub_line = '^Posten:'
 # The large "SUMME" print often comes out damaged; the payment line repeats the total.
 # No letters between word and price, so a damaged "€ J1,41" isn't read as 1,41.
 total = '(?i)^(SUMME|Visa|Mastercard|Girocard|EC|Bar)[^\d\pL]*(?P<price>\d+[,.]\d\d)$'
