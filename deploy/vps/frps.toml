@@ -1,5 +1,6 @@
 bindPort = 7000
 proxyBindAddr = "127.0.0.1"
-allowPorts = [{ single = 18080 }]
+# One port per service; 18080 is spender-bender.
+allowPorts = [{ start = 18080, end = 18099 }]
 auth.token = "{{ .Envs.FRP_TOKEN }}"
 transport.tls.force = true

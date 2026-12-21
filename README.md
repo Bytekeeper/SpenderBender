@@ -121,6 +121,9 @@ Caddy decrypts the traffic, so whoever controls the VPS could read it. Nobody el
    ```
 
    Open TCP port 7000 in the firewall. Use the same frp version as in `deploy/home/compose.yaml`.
+   The same frp server can serve other services at home too. Each needs its own frp client entry
+   with a unique `name` and a free `remotePort` from 18081 to 18099, and its own Caddy block with
+   `reverse_proxy 127.0.0.1:<remotePort>`.
 3. **Caddy**: copy `data/server.crt` (not `server.key`) to `/etc/caddy/spender-bender.crt` on the
    VPS, add `Caddyfile.example` to the Caddyfile with your domain, and reload Caddy.
 4. **Phone**: open the **Phone** page through the new address and scan the code.
