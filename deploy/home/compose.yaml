@@ -14,9 +14,11 @@ services:
     security_opt: ["no-new-privileges:true"]
     environment:
       SPENBEN_TOKEN: ${SPENBEN_TOKEN:?}
+      # Plain HTTP is enough by default: the SSH tunnel encrypts it on the way to Caddy.
+      SPENBEN_HTTP: ${SPENBEN_HTTP:-true}
     volumes:
       - ${DATA_DIR:-../../data}:/app/data
-    # To also reach it directly in the home network, with its own certificate:
+    # To also reach it directly in the home network; needs SPENBEN_HTTP=false in .env:
     # ports: ["8080:8080"]
 
   tunnel:

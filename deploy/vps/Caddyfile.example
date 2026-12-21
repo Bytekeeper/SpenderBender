@@ -1,12 +1,16 @@
 spend.example.com {
-	reverse_proxy https://127.0.0.1:18080 {
-		# spender-bender refuses changes if the host isn't the one the browser shows.
-		header_up Host {hostport}
-		transport http {
-			# Only the server at home has the key for this certificate, so nobody in between
-			# can read or replace anything. Copy it from data/server.crt.
-			tls_trust_pool file /etc/caddy/spender-bender.crt
-			tls_server_name spenben
-		}
-	}
+	reverse_proxy 127.0.0.1:18080
 }
+
+# Instead, with SPENBEN_HTTP=false in .env at home. Copy data/server.crt (not server.key) from
+# there to /etc/caddy/spender-bender.crt first.
+# spend.example.com {
+# 	reverse_proxy https://127.0.0.1:18080 {
+# 		# spender-bender refuses changes if the host isn't the one the browser shows.
+# 		header_up Host {hostport}
+# 		transport http {
+# 			tls_trust_pool file /etc/caddy/spender-bender.crt
+# 			tls_server_name spenben
+# 		}
+# 	}
+# }

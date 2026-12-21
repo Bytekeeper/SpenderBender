@@ -88,7 +88,8 @@ whose SHA-256 it got by pairing. Deleting the two files makes a new certificate,
 must be paired again.
 
 Behind your own web server with a normal certificate, tick that option on the **Phone** page
-(or use `spenben pair --public-certificate`), which leaves the pin out. The app
+(or use `spenben pair --public-certificate`), which leaves the pin out. If that web server is on
+the same machine or behind a tunnel, `spenben serve --http` turns off the server's own HTTPS. The app
 refuses plain `http://` to addresses outside private networks (10.x, 172.16–31.x, 192.168.x,
 fc00::/7).
 
@@ -116,9 +117,8 @@ Caddy decrypts the traffic, so whoever controls the VPS could read it. Nobody el
    ```
 
    The tunnel connects within seconds. If your SSH settings have `AllowUsers`, add `tunnel`.
-3. **Caddy**: copy `data/server.crt` (not `server.key`) to `/etc/caddy/spender-bender.crt` on the
-   VPS, add `Caddyfile.example` to the Caddyfile with your domain, and reload Caddy.
-   The certificate is created on the first start at home.
+3. **Caddy**: add `deploy/vps/Caddyfile.example` to the Caddyfile with your domain, and reload Caddy.
+   For HTTPS inside the tunnel too, set `SPENBEN_HTTP=false` in `.env` and use its second block.
 4. **Phone**: open the **Phone** page through the new address and scan the code.
 
 Other services at home can use the same tunnel: add them to `TUNNELS` in `.env`, have their

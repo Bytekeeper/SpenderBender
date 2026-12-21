@@ -35,6 +35,9 @@ enum Command {
         /// Address to listen on
         #[arg(long, default_value = "127.0.0.1:8080")]
         listen: SocketAddr,
+        /// Plain HTTP without encryption, for a web server with HTTPS in front, such as Caddy
+        #[arg(long, env = "SPENBEN_HTTP")]
+        http: bool,
         #[command(flatten)]
         dirs: DirArgs,
     },
@@ -160,7 +163,7 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        Command::Serve { listen, dirs } => spenben_server::serve(dirs.into(), listen),
+        Command::Serve { listen, http, dirs } => spenben_server::serve(dirs.into(), listen, http),
         Command::Pair {
             url,
             public_certificate,

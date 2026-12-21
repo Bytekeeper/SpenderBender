@@ -6,7 +6,7 @@ edition = "2021"
 [dependencies]
 anyhow = { workspace = true, features = ["backtrace"] }
 chrono = { workspace = true }
-clap = { version = "4.0", features = ["derive"] }
+clap = { version = "4.0", features = ["derive", "env"] }
 qrcode = { version = "0.15", default-features = false }
 spenben-core = { version = "0.1.0", path = "../core" }
 spenben-server = { version = "0.1.0", path = "../server" }

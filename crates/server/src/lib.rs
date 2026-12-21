@@ -111,7 +111,9 @@ fn pairing_json(url: &str, token: &str, pin: &str) -> Result<String> {
     Ok(json!({"url": url, "token": token, "pin": pin}).to_string())
 }
 
-pub fn serve(dirs: Dirs, listen: SocketAddr) -> Result<()> {
+/// With `plain_http`, a web server in front has to provide HTTPS: the browser only sends the
+/// session cookie back over HTTPS.
+pub fn serve(dirs: Dirs, listen: SocketAddr, plain_http: bool) -> Result<()> {
     let token = token()?;
     let cert = certificate(&dirs)?;
     // Fail at start, not on the first photo, if the models are missing.
@@ -133,19 +135,30 @@ pub fn serve(dirs: Dirs, listen: SocketAddr) -> Result<()> {
 
     let _ = rustls::crypto::ring::default_provider().install_default();
     tokio::runtime::Runtime::new()?.block_on(async {
-        let config = axum_server::tls_rustls::RustlsConfig::from_pem(
-            cert.pem.into_bytes(),
-            cert.key_pem.into_bytes(),
-        )
-        .await?;
         let handle = axum_server::Handle::new();
         let listening = handle.clone();
         let pin = cert.pin;
         tokio::spawn(async move {
             if let Some(addr) = listening.listening().await {
-                println!("Listening on https://{addr}, certificate pin {pin}");
+                if plain_http {
+                    println!("Listening on http://{addr}, for a web server with HTTPS in front");
+                } else {
+                    println!("Listening on https://{addr}, certificate pin {pin}");
+                }
             }
         });
+        if plain_http {
+            axum_server::bind(listen)
+                .handle(handle)
+                .serve(app.into_make_service())
+                .await?;
+            return Ok(());
+        }
+        let config = axum_server::tls_rustls::RustlsConfig::from_pem(
+            cert.pem.into_bytes(),
+            cert.key_pem.into_bytes(),
+        )
+        .await?;
         axum_server::bind_rustls(listen, config)
             .handle(handle)
             .serve(app.into_make_service())
