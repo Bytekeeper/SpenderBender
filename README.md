@@ -95,38 +95,35 @@ fc00::/7).
 ### Hosting at home, reachable through a VPS
 
 `deploy/` has Docker files for a server at home that is reachable from the internet without an
-open port on the router or a fixed address. The home server connects out to the VPS with
-[frp](https://github.com/fatedier/frp); on the VPS, Caddy holds the public certificate:
+open port on the router or a fixed address. The home server connects out to the VPS over SSH; on
+the VPS, Caddy holds the public certificate:
 
 ```text
-phone, browser -> Caddy (VPS) -> frp <- connection from home <- spender-bender (home)
+phone, browser -> Caddy (VPS) -> SSH <- connection from home <- spender-bender (home)
 ```
 
 Caddy decrypts the traffic, so whoever controls the VPS could read it. Nobody else in between can.
 
 1. **At home**: in `deploy/home`, copy `env.example` to `.env`, fill it in, and run
-   `docker compose up -d --build`. This creates `data/server.crt` on first start.
-2. **On the VPS**, with the files from `deploy/vps`, as root (`arm64` instead of `amd64` on ARM):
+   `docker compose up -d --build`. `docker compose logs tunnel` then shows the tunnel's public key.
+2. **On the VPS**: copy `deploy/vps/tunnel.conf` there and run as root, with that key:
 
    ```sh
-   V=0.72.1; F=frp_${V}_linux_amd64
-   curl -LO https://github.com/fatedier/frp/releases/download/v$V/$F.tar.gz
-   curl -L https://github.com/fatedier/frp/releases/download/v$V/frp_sha256_checksums.txt |
-     sha256sum -c --ignore-missing
-   tar xzf $F.tar.gz && install $F/frps /usr/local/bin/
-   install -Dm644 frps.toml /etc/frp/frps.toml
-   install -m600 /dev/null /etc/frp/env    # then put FRP_TOKEN=... in it, the same as at home
-   install -m644 frps.service /etc/systemd/system/
-   systemctl enable --now frps
+   useradd --system --shell /usr/sbin/nologin tunnel
+   echo 'ssh-ed25519 AAAA... spender-bender-tunnel' > /etc/ssh/tunnel_keys
+   install -m644 tunnel.conf /etc/ssh/sshd_config.d/
+   sshd -t && systemctl reload ssh    # the service is called sshd on some systems
    ```
 
-   Open TCP port 7000 in the firewall. Use the same frp version as in `deploy/home/compose.yaml`.
-   The same frp server can serve other services at home too. Each needs its own frp client entry
-   with a unique `name` and a free `remotePort` from 18081 to 18099, and its own Caddy block with
-   `reverse_proxy 127.0.0.1:<remotePort>`.
+   The tunnel connects within seconds. If your SSH settings have `AllowUsers`, add `tunnel`.
 3. **Caddy**: copy `data/server.crt` (not `server.key`) to `/etc/caddy/spender-bender.crt` on the
    VPS, add `Caddyfile.example` to the Caddyfile with your domain, and reload Caddy.
+   The certificate is created on the first start at home.
 4. **Phone**: open the **Phone** page through the new address and scan the code.
+
+Other services at home can use the same tunnel: add them to `TUNNELS` in `.env`, have their
+compose file join the external network `tunnel`, and add a Caddy block with
+`reverse_proxy 127.0.0.1:<port>`.
 
 The token is the only protection of the login, so make it random as shown in `env.example`.
 `data/` is the only copy of your photos and bank exports: back it up to another device.
