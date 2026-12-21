@@ -1,0 +1,5 @@
+bindPort = 7000
+proxyBindAddr = "127.0.0.1"
+allowPorts = [{ single = 18080 }]
+auth.token = "{{ .Envs.FRP_TOKEN }}"
+transport.tls.force = true

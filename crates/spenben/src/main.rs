@@ -43,6 +43,9 @@ enum Command {
         /// How the phone reaches the server, e.g. https://192.168.1.10:8080
         #[arg(long)]
         url: String,
+        /// The URL leads to a web server with a certificate from an authority, such as Caddy
+        #[arg(long)]
+        public_certificate: bool,
         #[command(flatten)]
         dirs: DirArgs,
     },
@@ -158,8 +161,12 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Serve { listen, dirs } => spenben_server::serve(dirs.into(), listen),
-        Command::Pair { url, dirs } => {
-            let code = spenben_server::pairing_code(&dirs.into(), &url)?;
+        Command::Pair {
+            url,
+            public_certificate,
+            dirs,
+        } => {
+            let code = spenben_server::pairing_code(&dirs.into(), &url, public_certificate)?;
             let qr = qrcode::QrCode::new(code)
                 .map_err(|e| anyhow::anyhow!("QR code: {e}"))?
                 .render::<Dense1x2>()

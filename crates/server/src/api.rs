@@ -8,7 +8,7 @@
 use crate::{receive_photo, same_secret, Shared};
 use anyhow::Result;
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::extract::{DefaultBodyLimit, FromRequest, Path, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -30,11 +30,16 @@ pub fn routes() -> Router<Shared> {
         .route("/receipts/{id}", get(status))
 }
 
-async fn upload(State(server): State<Shared>, headers: HeaderMap, body: Bytes) -> Response {
-    if !authorized(&server, &headers) {
+async fn upload(State(server): State<Shared>, request: Request) -> Response {
+    // Before the body is read, so strangers can't fill the memory.
+    if !authorized(&server, request.headers()) {
         return unauthorized();
     }
-    let extension = match headers.get(header::CONTENT_TYPE).map(|v| v.as_bytes()) {
+    let extension = match request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .map(|v| v.as_bytes())
+    {
         Some(b"image/jpeg") => "jpg",
         Some(b"image/png") => "png",
         _ => {
@@ -43,6 +48,10 @@ async fn upload(State(server): State<Shared>, headers: HeaderMap, body: Bytes) -
                 json!({"error": "Send the photo as image/jpeg or image/png"}),
             )))
         }
+    };
+    let body = match Bytes::from_request(request, &()).await {
+        Ok(body) => body,
+        Err(e) => return e.into_response(),
     };
     answer((|| {
         let path = receive_photo(&server, &body, extension)?;
@@ -108,4 +117,36 @@ fn answer(answer: Result<Answer>) -> Response {
         )
     });
     (status, Json(body)).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use std::sync::{mpsc, Arc, Mutex};
+    use tower::ServiceExt;
+
+    /// The server is reachable from the internet, so a stranger's upload must not be read.
+    #[tokio::test]
+    async fn checks_the_token_before_reading_the_photo() {
+        let server = Arc::new(crate::Server {
+            dirs: spenben_core::Dirs {
+                data: "unused".into(),
+                formats: "unused".into(),
+                models: "unused".into(),
+            },
+            token: "right".into(),
+            pin: String::new(),
+            queue: Mutex::new(mpsc::channel().0),
+            sessions: Default::default(),
+        });
+        let too_large = Request::post("/receipts")
+            .header(header::AUTHORIZATION, "Bearer wrong")
+            .header(header::CONTENT_TYPE, "image/jpeg")
+            .body(Body::from(vec![0; MAX_PHOTO_BYTES + 1]))
+            .unwrap();
+        let answer = routes().with_state(server).oneshot(too_large).await;
+        // Reading it would give 413.
+        assert_eq!(answer.unwrap().status(), StatusCode::UNAUTHORIZED);
+    }
 }

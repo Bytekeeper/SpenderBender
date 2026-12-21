@@ -1,0 +1,6 @@
+# Only what the build needs, so no bank data can get into the image.
+*
+!Cargo.toml
+!Cargo.lock
+!crates
+!formats

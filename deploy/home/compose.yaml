@@ -1,0 +1,34 @@
+# Runs spender-bender at home and connects it to the VPS. Needs the settings in .env, see
+# env.example.
+name: spender-bender
+services:
+  spenben:
+    build: ../..
+    image: spender-bender
+    init: true
+    restart: unless-stopped
+    # The owner of the data folder.
+    user: "${DATA_UID:-1000}:${DATA_GID:-1000}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      SPENBEN_TOKEN: ${SPENBEN_TOKEN:?}
+    volumes:
+      - ${DATA_DIR:-../../data}:/app/data
+    # To also reach it directly in the home network, with its own certificate:
+    # ports: ["8080:8080"]
+
+  frpc:
+    image: ghcr.io/fatedier/frpc:v0.72.1
+    restart: unless-stopped
+    depends_on: [spenben]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command: ["-c", "/etc/frp/frpc.toml"]
+    environment:
+      FRP_TOKEN: ${FRP_TOKEN:?}
+      VPS_ADDRESS: ${VPS_ADDRESS:?}
+    volumes:
+      - ./frpc.toml:/etc/frp/frpc.toml:ro

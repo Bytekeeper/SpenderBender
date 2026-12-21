@@ -93,9 +93,15 @@ fn certificate(dirs: &Dirs) -> Result<Certificate> {
     })
 }
 
-/// What the app needs to connect, as JSON for a QR code: URL, token and certificate pin.
-pub fn pairing_code(dirs: &Dirs, url: &str) -> Result<String> {
-    pairing_json(url, &token()?, &certificate(dirs)?.pin)
+/// What the app needs to connect, as JSON for a QR code: URL, token and certificate pin. The
+/// pin is empty if the URL leads to a web server with a certificate from an authority.
+pub fn pairing_code(dirs: &Dirs, url: &str, public_certificate: bool) -> Result<String> {
+    let pin = if public_certificate {
+        String::new()
+    } else {
+        certificate(dirs)?.pin
+    };
+    pairing_json(url, &token()?, &pin)
 }
 
 fn pairing_json(url: &str, token: &str, pin: &str) -> Result<String> {

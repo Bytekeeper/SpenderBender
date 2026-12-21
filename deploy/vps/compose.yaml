@@ -1,0 +1,16 @@
+# The VPS end of the tunnel. Needs FRP_TOKEN in .env, the same as at home.
+name: spender-bender-tunnel
+services:
+  frps:
+    image: ghcr.io/fatedier/frps:v0.72.1
+    restart: unless-stopped
+    # So the tunnel's exit can listen on 127.0.0.1 of the VPS, where only Caddy reaches it.
+    network_mode: host
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command: ["-c", "/etc/frp/frps.toml"]
+    environment:
+      FRP_TOKEN: ${FRP_TOKEN:?}
+    volumes:
+      - ./frps.toml:/etc/frp/frps.toml:ro

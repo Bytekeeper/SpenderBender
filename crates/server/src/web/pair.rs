@@ -13,6 +13,7 @@ use serde::Deserialize;
 #[template(path = "pair.html")]
 struct PairPage {
     url: String,
+    public_certificate: bool,
     /// The QR code as SVG markup.
     code: Option<String>,
     error: Option<String>,
@@ -21,6 +22,8 @@ struct PairPage {
 #[derive(Deserialize)]
 pub struct Params {
     url: Option<String>,
+    /// Sent by the form if ticked.
+    public_certificate: Option<String>,
 }
 
 pub async fn page(
@@ -32,11 +35,17 @@ pub async fn page(
     if !logged_in(&server, &headers) {
         return Redirect::to("/login").into_response();
     }
-    // The address the browser used is a good guess, unless that was localhost.
+    // Without the form, guess from how the browser got here: a web server in front adds this
+    // header, and the address is right unless it was localhost.
+    let public_certificate = match params.url {
+        Some(_) => params.public_certificate.is_some(),
+        None => headers.contains_key("x-forwarded-for"),
+    };
+    let pin = if public_certificate { "" } else { &server.pin };
     let url = params
         .url
         .unwrap_or_else(|| format!("https://{}", host(&headers, &uri).unwrap_or_default()));
-    let code = pairing_json(&url, &server.token, &server.pin).and_then(|json| {
+    let code = pairing_json(&url, &server.token, pin).and_then(|json| {
         let svg = qrcode::QrCode::new(json)
             .map_err(|e| anyhow::anyhow!("QR code: {e}"))?
             .render::<svg::Color>()
@@ -53,7 +62,15 @@ pub async fn page(
             Some(format!("{e:#}")),
         ),
     };
-    let mut response = super::page(status, PairPage { url, code, error });
+    let mut response = super::page(
+        status,
+        PairPage {
+            url,
+            public_certificate,
+            code,
+            error,
+        },
+    );
     // The code holds the token.
     response
         .headers_mut()

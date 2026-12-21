@@ -87,9 +87,33 @@ it, as a home server rarely has a domain name; instead the app accepts only the 
 whose SHA-256 it got by pairing. Deleting the two files makes a new certificate, and the app
 must be paired again.
 
-Behind your own web server with a normal certificate, leave the pin in the app empty. The app
+Behind your own web server with a normal certificate, tick that option on the **Phone** page
+(or use `spenben pair --public-certificate`), which leaves the pin out. The app
 refuses plain `http://` to addresses outside private networks (10.x, 172.16–31.x, 192.168.x,
 fc00::/7).
+
+### Hosting at home, reachable through a VPS
+
+`deploy/` has Docker files for a server at home that is reachable from the internet without an
+open port on the router or a fixed address. The home server connects out to the VPS with
+[frp](https://github.com/fatedier/frp); on the VPS, Caddy holds the public certificate:
+
+```text
+phone, browser -> Caddy (VPS) -> frp <- connection from home <- spender-bender (home)
+```
+
+Caddy decrypts the traffic, so whoever controls the VPS could read it. Nobody else in between can.
+
+1. **At home**: in `deploy/home`, copy `env.example` to `.env`, fill it in, and run
+   `docker compose up -d --build`. This creates `data/server.crt` on first start.
+2. **On the VPS**: copy `deploy/vps` there and put `FRP_TOKEN=...` with the same value into
+   `.env`. Open TCP port 7000 in the firewall, then run `docker compose up -d`.
+3. **Caddy**: copy `data/server.crt` (not `server.key`) to `/etc/caddy/spender-bender.crt` on the
+   VPS, add `Caddyfile.example` to the Caddyfile with your domain, and reload Caddy.
+4. **Phone**: open the **Phone** page through the new address and scan the code.
+
+The token is the only protection of the login, so make it random as shown in `env.example`.
+`data/` is the only copy of your photos and bank exports: back it up to another device.
 
 ### Web interface
 

@@ -3,9 +3,10 @@
 {% block content %}
 <h1>Phone app</h1>
 <p>In the app, tap <b>Scan QR</b> and photograph this code. It holds the server address, the
-token and the certificate pin, so don't show it to others.</p>
+token and, for the server's own certificate, its pin, so don't show it to others.</p>
 <form class="pure-form" method="get" action="/pair">
   <label>Address the phone uses <input type="text" name="url" value="{{ url }}" size="40"></label>
+  <label><input type="checkbox" name="public_certificate" value="1"{% if public_certificate %} checked{% endif %}> A web server with a certificate from an authority, such as Caddy, answers there</label>
   <button class="pure-button" type="submit">Update code</button>
 </form>
 {% if let Some(error) = error %}<p class="error">{{ error }}</p>{% endif %}
