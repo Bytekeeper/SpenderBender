@@ -106,8 +106,21 @@ Caddy decrypts the traffic, so whoever controls the VPS could read it. Nobody el
 
 1. **At home**: in `deploy/home`, copy `env.example` to `.env`, fill it in, and run
    `docker compose up -d --build`. This creates `data/server.crt` on first start.
-2. **On the VPS**: copy `deploy/vps` there and put `FRP_TOKEN=...` with the same value into
-   `.env`. Open TCP port 7000 in the firewall, then run `docker compose up -d`.
+2. **On the VPS**, with the files from `deploy/vps`, as root (`arm64` instead of `amd64` on ARM):
+
+   ```sh
+   V=0.72.1; F=frp_${V}_linux_amd64
+   curl -LO https://github.com/fatedier/frp/releases/download/v$V/$F.tar.gz
+   curl -L https://github.com/fatedier/frp/releases/download/v$V/frp_sha256_checksums.txt |
+     sha256sum -c --ignore-missing
+   tar xzf $F.tar.gz && install $F/frps /usr/local/bin/
+   install -Dm644 frps.toml /etc/frp/frps.toml
+   install -m600 /dev/null /etc/frp/env    # then put FRP_TOKEN=... in it, the same as at home
+   install -m644 frps.service /etc/systemd/system/
+   systemctl enable --now frps
+   ```
+
+   Open TCP port 7000 in the firewall. Use the same frp version as in `deploy/home/compose.yaml`.
 3. **Caddy**: copy `data/server.crt` (not `server.key`) to `/etc/caddy/spender-bender.crt` on the
    VPS, add `Caddyfile.example` to the Caddyfile with your domain, and reload Caddy.
 4. **Phone**: open the **Phone** page through the new address and scan the code.
