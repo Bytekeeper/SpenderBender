@@ -264,9 +264,11 @@ pub fn parse(text: &str, formats: &[ShopFormat]) -> Result<Receipt> {
 /// lost name or price can't shift all items after it.
 fn pair_by_order(text: &str, format: &ShopFormat) -> Option<Vec<Item>> {
     // A line with only a price, maybe after a stray character and before a tax class.
-    let price_only =
-        Regex::new(r"^\S?\s*(?P<price>-?\d+[,.‚]{1,2} ?\d\d-?)(\s*(?P<tax>[AB]))?(\s*\S){0,2}$")
-            .expect("valid regex");
+    let price_only = Regex::new(
+        r"^[^\d\s-]?\s*(?P<price>-?\d+[,.‚]{1,2} ?\d\d-?)(\s*(?P<tax>[AB]))?(\s*\S){0,2}$",
+    )
+    .expect("valid regex");
+    let second_article = Regex::new(r"\s(\d{5,})\s+(\pL.*)$").expect("valid regex");
     let mut names: Vec<(Option<String>, String)> = Vec::new();
     let mut prices: Vec<(i64, Option<char>)> = Vec::new();
     // Names after the last price are the receipt's footer, unless a price is still unpaired.
@@ -277,7 +279,12 @@ fn pair_by_order(text: &str, format: &ShopFormat) -> Option<Vec<Item>> {
             break;
         }
         let item = format.item.captures(line);
-        started |= item.is_some();
+        // A tilted receipt can put the first price on a line of its own, above its name. The
+        // tax class tells it from the unit price of a quantity line ("5 x 1,79") that lost its "5 x".
+        started |= item.is_some()
+            || price_only
+                .captures(line)
+                .is_some_and(|c| c.name("tax").is_some());
         if !started {
             continue;
         }
@@ -286,7 +293,15 @@ fn pair_by_order(text: &str, format: &ShopFormat) -> Option<Vec<Item>> {
                 .map(|p| (parse_cents(p.as_str()), tax_class(&c)))
         } else if let Some(c) = item {
             let article = c.name("article").map(|a| a.as_str().to_string());
-            names.push((article, c["name"].trim().to_string()));
+            let name = c["name"].trim();
+            // OCR joins two name lines when their boxes are tall; the second keeps its article number.
+            match second_article.captures(name).filter(|_| article.is_some()) {
+                Some(s) => {
+                    names.push((article, name[..s.get(0).unwrap().start()].to_string()));
+                    names.push((Some(s[1].to_string()), s[2].to_string()));
+                }
+                None => names.push((article, name.to_string())),
+            }
             Some((parse_cents(&c["price"]), tax_class(&c)))
         } else if let Some(c) = price_only.captures(line) {
             Some((parse_cents(&c["price"]), tax_class(&c)))
@@ -546,6 +561,37 @@ Bar EUR 0,59
         let receipt = parse(text, &load_format("aldi")).unwrap();
         assert_eq!(receipt.date, NaiveDate::from_ymd_opt(2026, 11, 13));
         assert_eq!(receipt.time, NaiveTime::from_hms_opt(12, 30, 0));
+    }
+
+    #[test]
+    fn pairs_a_first_price_above_its_name() {
+        let text = "\
+ALDI SUD
+EUR
+1.79
+19.55 B
+218606 CO2 Zylinder -14,00 B
+218609 Leerzylinder 0,65 A
+606508 Tomaten 606505 Tomalen 0,65 A
+229787 Kartoffeln 2,59 A
+Betrag 9,44 EUR
+";
+        let receipt = parse(text, &load_format("aldi")).unwrap();
+        let prices: Vec<(&str, i64)> = receipt
+            .items
+            .iter()
+            .map(|i| (i.name.as_str(), i.cents))
+            .collect();
+        assert_eq!(
+            prices,
+            [
+                ("CO2 Zylinder", 1955),
+                ("Leerzylinder", -1400),
+                ("Tomaten", 65),
+                ("Tomalen", 65),
+                ("Kartoffeln", 259),
+            ]
+        );
     }
 
     /// Real Aldi OCR lines from a bent receipt: from the second item on, each name got the
