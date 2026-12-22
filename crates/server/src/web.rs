@@ -3,6 +3,7 @@
 
 mod accounts;
 mod groups;
+mod invoices;
 mod pair;
 mod receipts;
 mod settings;
@@ -44,6 +45,10 @@ pub fn routes() -> Router<Shared> {
                 .layer(axum::extract::DefaultBodyLimit::max(MAX_PHOTOS_BYTES)),
         )
         .route("/receipt/{id}", get(receipts::detail))
+        .route("/invoices", get(invoices::page))
+        .route("/invoices/answer", post(invoices::answer))
+        .route("/invoices/ask-again", post(invoices::ask_again))
+        .route("/invoices/fetch", post(invoices::fetch))
         .route("/settings", get(settings::page).post(settings::save))
         .route("/pair", get(pair::page))
         .route("/receipt/{id}/photo", get(receipts::photo))
@@ -235,6 +240,7 @@ mod tests {
             pin: String::new(),
             queue: Mutex::new(mpsc::channel().0),
             sessions: Mutex::new(HashMap::new()),
+            paperless: None,
         });
         let app = routes().with_state(server);
         let send = |request: Request<Body>| app.clone().oneshot(request);

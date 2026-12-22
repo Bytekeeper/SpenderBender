@@ -37,6 +37,8 @@ struct Server {
     queue: Mutex<mpsc::Sender<PathBuf>>,
     /// Browser logins: session ID and when it expires.
     sessions: Mutex<HashMap<String, SystemTime>>,
+    /// Where the invoices come from, if set up.
+    paperless: Option<Paperless>,
 }
 
 type Shared = Arc<Server>;
@@ -126,7 +128,7 @@ pub fn serve(dirs: Dirs, listen: SocketAddr, plain_http: bool) -> Result<()> {
         queue.send(path)?;
     }
     let worker_dirs = dirs.clone();
-    if let Some(paperless) = paperless {
+    if let Some(paperless) = paperless.clone() {
         let dirs = dirs.clone();
         std::thread::spawn(move || paperless.keep_fetching(&dirs));
     }
@@ -136,6 +138,7 @@ pub fn serve(dirs: Dirs, listen: SocketAddr, plain_http: bool) -> Result<()> {
         pin: cert.pin.clone(),
         queue: Mutex::new(queue),
         sessions: Mutex::new(HashMap::new()),
+        paperless,
     });
     std::thread::spawn(move || read_photos(&worker_dirs, Some(ocr), jobs));
     let app: Router = api::routes().merge(web::routes()).with_state(server);

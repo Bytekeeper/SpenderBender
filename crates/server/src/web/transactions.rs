@@ -41,6 +41,13 @@ struct Line {
     receipt: Option<String>,
     /// Name and price of what was bought.
     items: Vec<(String, String)>,
+    invoice: Option<InvoiceView>,
+}
+
+struct InvoiceView {
+    title: String,
+    link: String,
+    fee: Option<String>,
 }
 
 /// Every bank line once, linked to its receipt.
@@ -132,6 +139,14 @@ fn lines_page(server: &Shared, query: &str, spending: bool) -> Result<LinesPage>
                 income: t.cents > 0,
                 group: t.group,
                 receipt: t.receipt,
+                invoice: t.invoice.map(|i| InvoiceView {
+                    link: match &server.paperless {
+                        Some(paperless) => paperless.document_link(i.id),
+                        None => "/invoices".into(),
+                    },
+                    title: i.title,
+                    fee: i.fee.map(|cents| euro(cents as f64 / 100.0)),
+                }),
                 items: t
                     .items
                     .into_iter()

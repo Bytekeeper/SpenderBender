@@ -63,6 +63,11 @@ impl Paperless {
         }))
     }
 
+    /// The document's page in Paperless.
+    pub fn document_link(&self, id: u64) -> String {
+        format!("{}/documents/{id}", self.url)
+    }
+
     fn documents(&self) -> Result<Vec<Document>> {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(60)))

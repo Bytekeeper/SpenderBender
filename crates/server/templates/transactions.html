@@ -27,7 +27,8 @@
     {% if let Some(month) = line.month %}<tr class="heading"><td colspan="99"><span>{{ month }}</span></td></tr>{% endif %}
     <tr>
       <td>{{ line.date }}</td><td>{{ line.account }}</td><td>{{ line.party }}</td><td>{{ line.text }}{% if !line.items.is_empty() %}
-        <details><summary>{{ line.items.len() }} items</summary>{% for (name, price) in line.items %}{{ name }}: {{ price }}<br>{% endfor %}</details>{% endif %}</td>
+        <details><summary>{{ line.items.len() }} items</summary>{% for (name, price) in line.items %}{{ name }}: {{ price }}<br>{% endfor %}</details>{% endif %}{% if let Some(invoice) = line.invoice %}
+        <br><small>Invoice: <a href="{{ invoice.link }}" target="_blank" rel="noreferrer">{{ invoice.title }}</a>{% if let Some(fee) = invoice.fee %}, fee {{ fee }}{% endif %}</small>{% endif %}</td>
       {% if group.is_some() %}<td>{{ line.group }}</td>{% endif %}<td class="amount{% if line.income %} income{% endif %}">{{ line.amount }}</td>
       <td>{% if let Some(receipt) = line.receipt %}<a href="/receipt/{{ receipt }}">receipt</a>{% endif %}</td>
     </tr>

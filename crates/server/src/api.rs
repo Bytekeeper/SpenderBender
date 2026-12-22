@@ -139,6 +139,7 @@ mod tests {
             pin: String::new(),
             queue: Mutex::new(mpsc::channel().0),
             sessions: Default::default(),
+            paperless: None,
         });
         let too_large = Request::post("/receipts")
             .header(header::AUTHORIZATION, "Bearer wrong")

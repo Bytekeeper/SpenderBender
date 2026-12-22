@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% block section %}invoices{% endblock %}
+{% block title %}Invoices · SpenderBender{% endblock %}
+{% macro name(invoice) %}{% if let Some(link) = invoice.link %}<a href="{{ link }}" target="_blank" rel="noreferrer">{{ invoice.title }}</a>{% else %}{{ invoice.title }}{% endif %} <small class="note">{{ invoice.date }}</small>{% endmacro %}
+{% macro ask_again(invoice, label) %}<form method="post" action="/invoices/ask-again"><input type="hidden" name="id" value="{{ invoice.id }}"><button class="pure-button" type="submit">{{ label }}</button></form>{% endmacro %}
+{% block content %}
+<h1>Invoices</h1>
+{% if let Some(message) = message %}<p class="message">{{ message }}</p>{% endif %}
+{% if let Some(error) = error %}<p class="error">{{ error }}</p>{% endif %}
+
+{% if let Some(tag) = tag %}
+<form method="post" action="/invoices/fetch">
+  <p>Documents tagged <b>{{ tag }}</b> in Paperless, read every hour.
+  <button class="pure-button" type="submit">Read now</button></p>
+</form>
+{% else %}
+<p>Paperless isn't set up. The server reads invoices from it once <code>PAPERLESS_URL</code> and
+<code>PAPERLESS_TOKEN</code> are set; the README explains how.</p>
+{% endif %}
+
+{% if !to_confirm.is_empty() %}
+<h2>Is this the payment?</h2>
+{% for invoice in to_confirm %}
+<section class="invoice">
+  <div class="invoice-name"><span>{% call name(invoice) %}{% endcall %}</span><b class="amount">{{ invoice.total }}</b></div>
+  {% for p in invoice.payments %}
+  <form class="payment" method="post" action="/invoices/answer">
+    <input type="hidden" name="id" value="{{ invoice.id }}">
+    <input type="hidden" name="account" value="{{ p.payment.account }}">
+    <input type="hidden" name="date" value="{{ p.payment.date }}">
+    <input type="hidden" name="cents" value="{{ p.payment.cents }}">
+    <input type="hidden" name="payee" value="{{ p.payment.payee }}">
+    <span>{{ p.date }} · {{ p.payment.account }}<br>{{ p.payment.payee }}{% if !p.note.is_empty() %}<br><small class="note">{{ p.note }}</small>{% endif %}</span>
+    <span class="amount">{{ p.amount }}</span>
+    <span class="answers"><button class="pure-button pure-button-primary" name="answer" value="yes" type="submit">Yes</button>
+    <button class="pure-button" name="answer" value="no" type="submit">No</button></span>
+  </form>
+  {% endfor %}
+</section>
+{% endfor %}
+{% endif %}
+
+{% if !without_payment.is_empty() %}
+<h2>No payment found</h2>
+<div class="table wide"><table class="pure-table pure-table-horizontal">
+  <tbody>
+    {% for invoice in without_payment %}
+    <tr><td>{% call name(invoice) %}{% endcall %}</td><td class="amount">{{ invoice.total }}</td><td>{% if invoice.refused > 0 %}{% call ask_again(invoice, "Ask again") %}{% endcall %}{% endif %}</td></tr>
+    {% endfor %}
+  </tbody>
+</table></div>
+{% endif %}
+
+{% if !paid.is_empty() %}
+<h2>Paid</h2>
+<div class="table wide"><table class="pure-table pure-table-horizontal">
+  <tbody>
+    {% for invoice in paid %}
+    <tr><td>{% call name(invoice) %}{% endcall %}</td>{% for p in invoice.payments %}<td>{{ p.date }} · {{ p.payment.payee }}</td><td class="amount">{{ p.amount }}</td>{% endfor %}<td>{% call ask_again(invoice, "Undo") %}{% endcall %}</td></tr>
+    {% endfor %}
+  </tbody>
+</table></div>
+{% endif %}
+{% endblock %}

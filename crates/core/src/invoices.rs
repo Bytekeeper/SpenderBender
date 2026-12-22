@@ -6,7 +6,7 @@ use anyhow::{bail, Context, Result};
 use chrono::NaiveDate;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
 
 /// A copy of what Paperless has; every fetch replaces it.
@@ -21,7 +21,7 @@ const MAX_FEE_CENTS: i64 = 1500;
 /// Parts of words count too, such as in "Rechnungsbetrag". Folded like the text.
 const TOTAL_WORDS: [&str; 5] = ["gesamt", "summe", "total", "betrag", "zu zahlen"];
 /// Words in payee names that say nothing about who it is.
-const COMMON_WORDS: [&str; 17] = [
+const COMMON_WORDS: [&str; 19] = [
     "gmbh",
     "mbh",
     "ag",
@@ -39,6 +39,8 @@ const COMMON_WORDS: [&str; 17] = [
     "deutschland",
     "germany",
     "europe",
+    "sagt",
+    "danke",
 ];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -122,6 +124,41 @@ pub fn list(dirs: &Dirs) -> Result<Vec<Invoice>> {
         .collect();
     invoices.sort_by_key(|i| std::cmp::Reverse((i.document.date, i.document.id)));
     Ok(invoices)
+}
+
+/// An invoice as it shows at its bank line.
+pub struct Paid {
+    pub id: u64,
+    pub title: String,
+    /// What was paid on top of the total.
+    pub fee: Option<i64>,
+}
+
+/// The confirmed invoices by their payment. Equal payments have one invoice each.
+pub(crate) fn paid(dirs: &Dirs) -> Result<HashMap<Payment, Vec<Paid>>> {
+    let mut documents: HashMap<String, Document> = documents(dirs)?
+        .into_iter()
+        .map(|d| (d.id.to_string(), d))
+        .collect();
+    let mut paid: HashMap<Payment, Vec<Paid>> = HashMap::new();
+    for (id, payment) in answers(dirs)?.paid_by {
+        // Without its tag in Paperless, an invoice is gone here, too.
+        let Some(document) = documents.remove(&id) else {
+            continue;
+        };
+        let totals = totals(&document.text);
+        let fee = totals
+            .iter()
+            .max()
+            .map(|total| -payment.cents - total)
+            .filter(|&fee| fee > 0 && !totals.contains(&-payment.cents));
+        paid.entry(payment).or_default().push(Paid {
+            id: document.id,
+            title: document.title,
+            fee,
+        });
+    }
+    Ok(paid)
 }
 
 /// Saves whether the payment is the one for the invoice.
@@ -505,6 +542,12 @@ mod tests {
 
         answer(&dirs, 1, payment("2026-03-11"), true).unwrap();
         assert_eq!(state(), [(2, false, vec![12]), (1, true, vec![])]);
+        let (_, lines) = crate::report::bank_lines(&dirs, &Default::default()).unwrap();
+        let titles: Vec<_> = lines
+            .iter()
+            .map(|l| l.invoice.as_ref().map(|i| i.title.as_str()))
+            .collect();
+        assert_eq!(titles, [Some("Rechnung 1"), None]);
         // Taken by now.
         assert!(answer(&dirs, 2, payment("2026-03-11"), true).is_err());
 
