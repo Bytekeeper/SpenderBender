@@ -4,10 +4,12 @@
 use anyhow::{Context, Result};
 use image::imageops::{self, FilterType};
 use image::{GrayImage, Luma, Rgb, RgbImage};
+use imageproc::contrast::otsu_level;
 use imageproc::geometric_transformations::{Border, Interpolation, Projection, warp_into};
 use imageproc::geometry::min_area_rect;
 use imageproc::point::Point;
 use imageproc::region_labelling::{Connectivity, connected_components};
+use std::collections::HashMap;
 use std::path::Path;
 use tract_onnx::prelude::*;
 
@@ -22,8 +24,9 @@ const MINUS_CHANCE: f32 = 0.05;
 /// A digit the model gave at least this chance in place of the one it read, e.g. "9" for "3".
 const DIGIT_CHANCE: f32 = 0.05;
 const REC_HEIGHT: usize = 48;
-/// Lines this much taller than the others are double-height print, not just tilted.
-const DOUBLE_HEIGHT: f32 = 1.8;
+/// Letters at least this high, measured in the height of a normal text box, are double-height
+/// print. Measured on real receipts: 0.92 and more in such print, up to 0.74 in other text.
+const TALL_LETTER: f32 = 0.85;
 const REC_MIN_WIDTH: usize = 320;
 
 pub struct Ocr {
@@ -117,9 +120,9 @@ impl Ocr {
             .map(|(corners, tilt)| (bounds(corners, straight.width(), straight.height()), *tilt))
             .filter(|((x0, y0, x1, y1), _)| x1 > x0 && y1 > y0)
             .unzip();
-        let (regions, tilts) = split_stacked_lines(regions, tilts);
+        let (regions, tilts) = split_stacked_lines(&straight, regions, tilts);
         let (regions, tilts) = join_split_prices(regions, tilts, straight.width());
-        let line = median_height(&regions) as f32;
+        let line = median_height(&regions);
         // Recognition takes most of the time, and the text boxes are independent.
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
         let chunk_size = regions.len().div_ceil(threads).max(1);
@@ -131,14 +134,16 @@ impl Ocr {
                         chunk
                             .iter()
                             .map(|&(x0, y0, x1, y1)| {
+                                let crop = imageops::crop_imm(&straight, x0, y0, x1 - x0, y1 - y0)
+                                    .to_image();
                                 // Double-height letters are no wider than others. Scaled to
                                 // the model's height they get so narrow that it skips some.
-                                let tall = (y1 - y0) as f32 / line >= DOUBLE_HEIGHT;
-                                self.recognize(
-                                    &imageops::crop_imm(&straight, x0, y0, x1 - x0, y1 - y0)
-                                        .to_image(),
-                                    if tall { 2.0 } else { 1.0 },
-                                )
+                                let stretch = if is_double_height(&crop, line) {
+                                    2.0
+                                } else {
+                                    1.0
+                                };
+                                self.recognize(&crop, stretch)
                             })
                             .collect::<Result<Vec<_>>>()
                     })
@@ -408,10 +413,39 @@ fn median_height(regions: &[Region]) -> u32 {
     heights.get(heights.len() / 2).copied().unwrap_or(0)
 }
 
+/// Tells one line of double-height print from several normal lines, or a tilted one, in a tall
+/// box: only its letters are tall themselves. `line` is the height of a normal text box.
+fn is_double_height(crop: &RgbImage, line: u32) -> bool {
+    if crop.height() * 2 < line * 3 {
+        return false;
+    }
+    let gray = imageops::grayscale(crop);
+    let paper = otsu_level(&gray);
+    let ink = GrayImage::from_fn(gray.width(), gray.height(), |x, y| {
+        Luma([(gray.get_pixel(x, y)[0] <= paper) as u8])
+    });
+    let letters = connected_components(&ink, Connectivity::Eight, Luma([0]));
+    let mut extents: HashMap<u32, (u32, u32)> = HashMap::new();
+    for (_, y, letter) in letters.enumerate_pixels().filter(|(_, _, l)| l[0] > 0) {
+        let extent = extents.entry(letter[0]).or_insert((y, y));
+        extent.1 = y;
+    }
+    let tall = extents
+        .values()
+        .filter(|(top, bottom)| (bottom - top + 1) as f32 >= TALL_LETTER * line as f32)
+        .count();
+    // A single one can be a shadow or the edge of the paper.
+    tall >= 2
+}
+
 /// Detection merges short lines lying above each other into one tall box, e.g. a column of
 /// prices at a bend of the paper. Such narrow boxes are cut into line-high slices. Wide boxes
 /// are tall when a long line is tilted, and stay whole.
-fn split_stacked_lines(regions: Vec<Region>, tilts: Vec<f32>) -> (Vec<Region>, Vec<f32>) {
+fn split_stacked_lines(
+    img: &RgbImage,
+    regions: Vec<Region>,
+    tilts: Vec<f32>,
+) -> (Vec<Region>, Vec<f32>) {
     let line = median_height(&regions);
     if regions.is_empty() {
         return (regions, tilts);
@@ -420,7 +454,12 @@ fn split_stacked_lines(regions: Vec<Region>, tilts: Vec<f32>) -> (Vec<Region>, V
     for (r, tilt) in regions.into_iter().zip(tilts) {
         let narrow = r.2 - r.0 < 4 * line;
         let lines = ((r.3 - r.1) as f32 / line as f32).round() as u32;
-        let lines = if narrow { lines.max(1) } else { 1 };
+        let whole = !narrow
+            || is_double_height(
+                &imageops::crop_imm(img, r.0, r.1, r.2 - r.0, r.3 - r.1).to_image(),
+                line,
+            );
+        let lines = if whole { 1 } else { lines.max(1) };
         let height = (r.3 - r.1) / lines;
         for i in 0..lines {
             boxes
@@ -654,10 +693,31 @@ mod tests {
     #[test]
     fn splits_narrow_boxes_over_several_lines() {
         let line = (0, 0, 300, 40);
-        let regions = vec![line, line, line, (900, 0, 1000, 120), (0, 100, 900, 180)];
-        let (split, tilts) = split_stacked_lines(regions, vec![0.0; 5]);
+        let double_height = (900, 200, 1000, 280);
+        let regions = vec![
+            line,
+            line,
+            line,
+            line,
+            (900, 0, 1000, 120),
+            (0, 100, 900, 180),
+            double_height,
+        ];
+        let mut img = RgbImage::from_pixel(1000, 300, Rgb([220; 3]));
+        let mut letter = |x0: u32, y0: u32, height: u32| {
+            for (x, y) in (x0..x0 + 12).flat_map(|x| (y0..y0 + height).map(move |y| (x, y))) {
+                img.put_pixel(x, y, Rgb([40; 3]));
+            }
+        };
+        for x in [910, 940, 970] {
+            for y in [10, 50, 90] {
+                letter(x, y, 22);
+            }
+            letter(x, 215, 46);
+        }
+        let (split, tilts) = split_stacked_lines(&img, regions, vec![0.0; 7]);
         assert_eq!(
-            split[3..6],
+            split[4..7],
             [
                 (900, 0, 1000, 40),
                 (900, 40, 1000, 80),
@@ -665,8 +725,9 @@ mod tests {
             ]
         );
         // A long tilted line is as tall, but wide.
-        assert_eq!(split[6], (0, 100, 900, 180));
-        assert_eq!(tilts.len(), 7);
+        assert_eq!(split[7], (0, 100, 900, 180));
+        assert_eq!(split[8..], [double_height]);
+        assert_eq!(tilts.len(), 9);
     }
 
     #[test]
