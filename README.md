@@ -36,9 +36,9 @@ Download the models once (about 30 MB):
 
 ```sh
 mkdir -p models && cd models
-for f in pp-ocrv6_small_det.onnx pp-ocrv6_small_rec.onnx ppocrv6_dict.txt; do
-  curl -LO https://github.com/GreatV/oar-ocr/releases/download/v0.7.0/$f
-done
+curl -L -o pp-ocrv6_small_det.onnx https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx/resolve/28fe5895c24fd108c19eb3e8479f4ab385fbfc62/inference.onnx
+curl -L -o pp-ocrv6_small_rec.onnx https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/b8f84f0b80c529de40b4fbb3544b84fa7233a513/inference.onnx
+curl -LO https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/v3.8.0/ppocr/utils/dict/ppocrv6_dict.txt
 ```
 
 Then read a receipt (use `--release`; the models are very slow in a debug build):
