@@ -23,6 +23,8 @@ struct SpendingPage {
     to: String,
     /// Account name and whether it is selected.
     accounts: Vec<(String, bool)>,
+    /// Label and amount of the sums at the top.
+    figures: Vec<(&'static str, String)>,
     months: Vec<String>,
     spending: Vec<Row>,
     income: Vec<Row>,
@@ -130,6 +132,7 @@ fn spending_page(server: &Shared, query: &str) -> Result<SpendingPage> {
         from,
         to,
         accounts,
+        figures: Vec::new(),
         months: Vec::new(),
         spending: Vec::new(),
         income: Vec::new(),
@@ -181,6 +184,16 @@ fn fill(page: &mut SpendingPage, result: &Aggregate, filter: &Filter) -> Result<
         .iter()
         .map(|m| format!("{:02}/{}", m.month, m.year))
         .collect();
+    let sum = |rows: &[GroupRow]| euro(rows.iter().map(|r| r.total).sum());
+    page.figures = vec![
+        ("Spent", euro(overview.total.total)),
+        (
+            "Spent per month",
+            euro(result.per_month(overview.total.total)),
+        ),
+        ("Income", sum(&overview.income)),
+        ("Saved", sum(&overview.saved)),
+    ];
     page.ungrouped = result.parties_without_group.len();
     // A month's lines, without the days the filter leaves out.
     let month_bounds: Vec<(Option<NaiveDate>, Option<NaiveDate>)> = overview

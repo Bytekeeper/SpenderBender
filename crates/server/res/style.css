@@ -1,6 +1,10 @@
 main { max-width: 1200px; margin: 0 auto; padding: 1em 16px; }
 header { display: flex; justify-content: space-between; align-items: center; }
 .filter { display: flex; flex-wrap: wrap; gap: 0.5em 1.5em; align-items: center; margin-bottom: 1em; }
+.figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin: 0 0 1em; }
+.figures > div { padding: 0.8em 1em; border: 1px solid #ddd; border-radius: 8px; }
+.figures dt { color: #666; font-size: 0.9em; }
+.figures dd { margin: 0.2em 0 0; font-size: 1.5em; font-weight: bold; white-space: nowrap; }
 .chart { position: relative; height: 50vh; margin-bottom: 1.5em; }
 .table { overflow-x: auto; }
 .amount { text-align: right; white-space: nowrap; }

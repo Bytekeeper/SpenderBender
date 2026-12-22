@@ -17,6 +17,9 @@
 {% if let Some(message) = message %}
 <p>{{ message }}</p>
 {% else %}
+<dl class="figures">
+  {% for (label, amount) in figures %}<div><dt>{{ label }}</dt><dd>{{ amount }} €</dd></div>{% endfor %}
+</dl>
 <div class="chart"><canvas id="chart"></canvas></div>
 <script type="application/json" id="chart-data">{{ chart|safe }}</script>
 <script src="/static/chart.js"></script>
