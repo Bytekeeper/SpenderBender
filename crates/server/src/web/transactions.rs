@@ -8,6 +8,7 @@ use askama::Template;
 use axum::extract::{RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
+use chrono::Datelike;
 use spenben_core::report;
 
 #[derive(Template)]
@@ -28,11 +29,14 @@ struct LinesPage {
 }
 
 struct Line {
+    /// The month, on its first line.
+    month: Option<String>,
     date: String,
     account: String,
     party: String,
     text: String,
     amount: String,
+    income: bool,
     group: String,
     receipt: Option<String>,
     /// Name and price of what was bought.
@@ -96,6 +100,7 @@ fn lines_page(server: &Shared, query: &str, spending: bool) -> Result<LinesPage>
     } else {
         ("Transactions", "/transactions")
     };
+    let mut last_month = None;
     let sum: i64 = lines.iter().map(|l| l.cents).sum();
     Ok(LinesPage {
         title,
@@ -111,12 +116,20 @@ fn lines_page(server: &Shared, query: &str, spending: bool) -> Result<LinesPage>
             .collect(),
         lines: lines
             .into_iter()
+            // Newest first.
+            .rev()
             .map(|t| Line {
+                month: {
+                    let month = Some((t.date.year(), t.date.month()));
+                    let changed = std::mem::replace(&mut last_month, month) != month;
+                    changed.then(|| t.date.format("%B %Y").to_string())
+                },
                 date: t.date.format("%d.%m.%Y").to_string(),
                 account: t.account,
                 party: t.party,
                 text: t.text,
                 amount: euro(t.cents as f64 / 100.0),
+                income: t.cents > 0,
                 group: t.group,
                 receipt: t.receipt,
                 items: t

@@ -52,6 +52,7 @@ header { display: flex; justify-content: space-between; align-items: center; }
 .sum td { font-weight: bold; border-top: 2px solid var(--border); }
 .heading td { font-weight: bold; padding-top: 1.5em; }
 .heading span { position: sticky; left: 1em; }
+.income { color: var(--good); }
 .error { color: var(--bad); }
 .note { color: var(--muted); }
 nav { background: var(--panel); display: flex; flex-wrap: wrap; align-items: center; padding: 0 8px; border-bottom: 1px solid var(--border); }
