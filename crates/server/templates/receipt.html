@@ -15,7 +15,7 @@
 </p>
 
 <div class="receipt">
-  <a href="/receipt/{{ receipt.id }}/photo"><img src="/receipt/{{ receipt.id }}/photo" alt="Photo of the receipt"></a>
+  <div class="photo"><a href="/receipt/{{ receipt.id }}/photo" title="Click to zoom"><img src="/receipt/{{ receipt.id }}/photo" alt="Photo of the receipt"></a></div>
   <div>
     {% if !items.is_empty() %}
     <div class="table"><table class="pure-table pure-table-horizontal">
@@ -41,4 +41,5 @@
     {% endif %}
   </div>
 </div>
+<script src="/static/zoom.js"></script>
 {% endblock %}

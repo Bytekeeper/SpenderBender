@@ -199,6 +199,7 @@ async fn asset(Path(file): Path<String>) -> Response {
         "confirm.js" => ("text/javascript", include_str!("../res/confirm.js")),
         "groups.js" => ("text/javascript", include_str!("../res/groups.js")),
         "spending.js" => ("text/javascript", include_str!("../res/spending.js")),
+        "zoom.js" => ("text/javascript", include_str!("../res/zoom.js")),
         "style.css" => ("text/css", include_str!("../res/style.css")),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
