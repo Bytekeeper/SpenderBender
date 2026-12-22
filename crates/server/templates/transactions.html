@@ -17,10 +17,10 @@
 {% if lines.is_empty() %}
 <p>Nothing for this selection.</p>
 {% else %}
-<div class="table">
+<div class="table wide">
 <table class="pure-table pure-table-horizontal">
   <thead>
-    <tr><th>Date</th><th>Account</th><th>Party</th><th>Text</th>{% if group.is_some() %}<th>Group</th>{% endif %}<th>Amount</th><th>Receipt</th></tr>
+    <tr><th>Date</th><th>Account</th><th>Party</th><th>Text</th>{% if group.is_some() %}<th>Group</th>{% endif %}<th class="amount">Amount</th><th>Receipt</th></tr>
   </thead>
   <tbody>
     {% for line in lines %}

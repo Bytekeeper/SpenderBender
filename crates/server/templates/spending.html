@@ -25,10 +25,10 @@
 <script src="/static/chart.js"></script>
 <script src="/static/spending.js"></script>
 
-<div class="table">
+<div class="table wide by-group">
 <table class="pure-table pure-table-horizontal">
   <thead>
-    <tr><th>Group</th>{% for month in months %}<th>{{ month }}</th>{% endfor %}<th>Total</th><th>Per month</th></tr>
+    <tr><th>Group</th>{% for month in months %}<th class="amount">{{ month }}</th>{% endfor %}<th class="amount">Total</th><th class="amount">Per month</th></tr>
   </thead>
   <tbody>
     {% for row in spending %}

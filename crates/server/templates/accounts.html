@@ -14,8 +14,8 @@
   <h2>{{ account.name }} <small>{{ account.format }}</small></h2>
   {% if let Some(error) = account.error %}<p class="error">{{ error }}</p>{% endif %}
   {% if !account.files.is_empty() %}
-  <table class="pure-table pure-table-horizontal">
-    <thead><tr><th>Period</th><th>Lines</th><th></th></tr></thead>
+  <div class="table"><table class="pure-table pure-table-horizontal">
+    <thead><tr><th>Period</th><th class="amount">Lines</th><th></th></tr></thead>
     <tbody>
       {% for file in account.files %}
       <tr>
@@ -25,7 +25,7 @@
       </tr>
       {% endfor %}
     </tbody>
-  </table>
+  </table></div>
   {% endif %}
   <form class="pure-form upload" method="post" action="/accounts/{{ account.name|urlencode }}/statements" enctype="multipart/form-data">
     <input type="file" name="file" accept=".csv,text/csv" required>

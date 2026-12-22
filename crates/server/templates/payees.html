@@ -1,7 +1,7 @@
 {% macro payees(rows, heading, single) %}
 <div class="table">
 <table class="pure-table pure-table-horizontal">
-  <thead><tr><th>{{ heading }}</th><th>Payments</th><th>Amount</th><th>Group</th></tr></thead>
+  <thead><tr><th>{{ heading }}</th><th class="amount">Payments</th><th class="amount">Amount</th><th>Group</th></tr></thead>
   <tbody>
     {% for row in rows %}
     <tr>

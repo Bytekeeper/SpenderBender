@@ -18,14 +18,14 @@
   <a href="/receipt/{{ receipt.id }}/photo"><img src="/receipt/{{ receipt.id }}/photo" alt="Photo of the receipt"></a>
   <div>
     {% if !items.is_empty() %}
-    <table class="pure-table pure-table-horizontal">
-      <thead><tr><th>Item</th><th>Price</th></tr></thead>
+    <div class="table"><table class="pure-table pure-table-horizontal">
+      <thead><tr><th>Item</th><th class="amount">Price</th></tr></thead>
       <tbody>
         {% for (name, price) in items %}<tr><td>{{ name }}</td><td class="amount">{{ price }}</td></tr>{% endfor %}
         <tr class="sum"><td>Items</td><td class="amount">{{ items_total }}</td></tr>
         <tr><td>Total on the receipt</td><td class="amount">{{ receipt.total }}</td></tr>
       </tbody>
-    </table>
+    </table></div>
     {% endif %}
     {% if !receipt.pending %}
     <form class="pure-form pure-form-stacked" method="post" action="/receipt/{{ receipt.id }}/text">
