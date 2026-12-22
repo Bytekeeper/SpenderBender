@@ -16,6 +16,10 @@ services:
       SPENBEN_TOKEN: ${SPENBEN_TOKEN:?}
       # Plain HTTP is enough by default: the SSH tunnel encrypts it on the way to Caddy.
       SPENBEN_HTTP: ${SPENBEN_HTTP:-true}
+      PAPERLESS_URL: ${PAPERLESS_URL:-}
+      PAPERLESS_TOKEN: ${PAPERLESS_TOKEN:-}
+      PAPERLESS_TAG: ${PAPERLESS_TAG:-}
+      PAPERLESS_FROM: ${PAPERLESS_FROM:-}
     volumes:
       - ${DATA_DIR:-../../data}:/app/data
     # To also reach it directly in the home network; needs SPENBEN_HTTP=false in .env:

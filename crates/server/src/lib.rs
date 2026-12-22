@@ -6,6 +6,7 @@
 //! browser asks once whether to trust it.
 
 mod api;
+mod paperless;
 mod web;
 
 use anyhow::{bail, Result};
@@ -13,6 +14,7 @@ use axum::Router;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
+use paperless::Paperless;
 use spenben_core::receipts::{self, Ocr};
 use spenben_core::store;
 use spenben_core::Dirs;
@@ -115,6 +117,7 @@ fn pairing_json(url: &str, token: &str, pin: &str) -> Result<String> {
 /// session cookie back over HTTPS.
 pub fn serve(dirs: Dirs, listen: SocketAddr, plain_http: bool) -> Result<()> {
     let token = token()?;
+    let paperless = Paperless::from_env()?;
     let cert = certificate(&dirs)?;
     // Fail at start, not on the first photo, if the models are missing.
     let ocr = receipts::load_ocr(&dirs)?;
@@ -123,6 +126,10 @@ pub fn serve(dirs: Dirs, listen: SocketAddr, plain_http: bool) -> Result<()> {
         queue.send(path)?;
     }
     let worker_dirs = dirs.clone();
+    if let Some(paperless) = paperless {
+        let dirs = dirs.clone();
+        std::thread::spawn(move || paperless.keep_fetching(&dirs));
+    }
     let server = Arc::new(Server {
         dirs,
         token,
