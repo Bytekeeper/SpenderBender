@@ -86,9 +86,11 @@ pub struct Invoice {
     pub document: Document,
     /// The largest amount, if there is any.
     pub total: Option<i64>,
-    /// The payment the user confirmed.
+    /// The payment, confirmed by the user or found as a clear case.
     pub paid_by: Option<Payment>,
-    /// Payments to ask the user about; empty once there is a confirmed one.
+    /// Found without asking the user.
+    pub automatic: bool,
+    /// Payments to ask the user about; empty once there is `paid_by`.
     pub candidates: Vec<Candidate>,
     /// Number of payments the user said no to.
     pub refused: usize,
@@ -100,50 +102,82 @@ pub fn list(dirs: &Dirs) -> Result<Vec<Invoice>> {
     let mut bank = store::read(dirs, Bank::load)?;
     // A payment pays one invoice. Of two equal ones, the other stays open.
     for paid_by in answers.paid_by.values() {
-        if let Some(i) = bank.lines.iter().position(|l| l.payment == *paid_by) {
-            bank.lines.remove(i);
+        bank.take(paid_by);
+    }
+    let mut invoices: Vec<Invoice> = Vec::new();
+    let mut refused_payments: Vec<Vec<Payment>> = Vec::new();
+    for document in documents(dirs)? {
+        let id = document.id.to_string();
+        let refused = answers.not_paid_by.remove(&id).unwrap_or_default();
+        invoices.push(Invoice {
+            total: totals(&document.text).into_iter().max(),
+            paid_by: answers.paid_by.remove(&id),
+            automatic: false,
+            candidates: Vec::new(),
+            refused: refused.len(),
+            document,
+        });
+        refused_payments.push(refused);
+    }
+    // The clear cases first, so that nobody is asked about their payments.
+    for (i, payment) in clear_cases(&bank, &invoices, &refused_payments) {
+        bank.take(&payment);
+        invoices[i].paid_by = Some(payment);
+        invoices[i].automatic = true;
+    }
+    for (invoice, refused) in invoices.iter_mut().zip(&refused_payments) {
+        if invoice.paid_by.is_none() {
+            invoice.candidates = bank.candidates(&invoice.document, refused);
         }
     }
-    let mut invoices: Vec<Invoice> = documents(dirs)?
-        .into_iter()
-        .map(|document| {
-            let id = document.id.to_string();
-            let refused = answers.not_paid_by.remove(&id).unwrap_or_default();
-            let paid_by = answers.paid_by.remove(&id);
-            Invoice {
-                total: totals(&document.text).into_iter().max(),
-                candidates: match paid_by {
-                    Some(_) => Vec::new(),
-                    None => bank.candidates(&document, &refused),
-                },
-                refused: refused.len(),
-                paid_by,
-                document,
-            }
-        })
-        .collect();
     invoices.sort_by_key(|i| std::cmp::Reverse((i.document.date, i.document.id)));
     Ok(invoices)
+}
+
+/// The open invoices with a single payment of the same amount and payee, which fits no other
+/// open invoice.
+fn clear_cases(
+    bank: &Bank,
+    invoices: &[Invoice],
+    refused: &[Vec<Payment>],
+) -> Vec<(usize, Payment)> {
+    let mut wanted: HashMap<Payment, usize> = HashMap::new();
+    let mut single = Vec::new();
+    for (i, (invoice, refused)) in invoices.iter().zip(refused).enumerate() {
+        if invoice.paid_by.is_some() {
+            continue;
+        }
+        let mut exact = bank.candidates(&invoice.document, refused);
+        exact.retain(|c| c.kind == Kind::Exact);
+        for candidate in &exact {
+            *wanted.entry(candidate.payment.clone()).or_default() += 1;
+        }
+        if exact.len() == 1 {
+            single.push((i, exact.remove(0).payment));
+        }
+    }
+    single.retain(|(_, payment)| wanted[payment] == 1);
+    single
 }
 
 /// An invoice as it shows at its bank line.
 pub struct AtLine {
     pub id: u64,
     pub title: String,
-    /// The user said yes to it; otherwise it is only a suggestion.
-    pub confirmed: bool,
+    /// The line paid it; otherwise that is only a suggestion.
+    pub paid: bool,
     /// What was paid on top of the total.
     pub fee: Option<i64>,
 }
 
-/// The invoices by the payment they have or may have, confirmed ones last. Equal payments have
+/// The invoices by the payment they have or may have, paid ones last. Equal payments have
 /// one invoice each.
 pub(crate) fn by_payment(dirs: &Dirs) -> Result<HashMap<Payment, Vec<AtLine>>> {
     let mut found: HashMap<Payment, Vec<AtLine>> = HashMap::new();
     let mut invoices = list(dirs)?;
     invoices.sort_by_key(|i| i.paid_by.is_some());
     for invoice in invoices {
-        let confirmed = invoice.paid_by.is_some();
+        let paid = invoice.paid_by.is_some();
         let totals = totals(&invoice.document.text);
         let candidates = invoice.candidates.into_iter().map(|c| c.payment);
         for payment in invoice.paid_by.into_iter().chain(candidates) {
@@ -154,7 +188,7 @@ pub(crate) fn by_payment(dirs: &Dirs) -> Result<HashMap<Payment, Vec<AtLine>>> {
             found.entry(payment).or_default().push(AtLine {
                 id: invoice.document.id,
                 title: invoice.document.title.clone(),
-                confirmed,
+                paid,
                 fee,
             });
         }
@@ -166,9 +200,11 @@ pub(crate) fn by_payment(dirs: &Dirs) -> Result<HashMap<Payment, Vec<AtLine>>> {
 pub fn answer(dirs: &Dirs, id: u64, payment: Payment, yes: bool) -> Result<()> {
     change(dirs, |answers| {
         // The page may be old, and another invoice may have the payment by now.
-        let offered = list(dirs)?
-            .iter()
-            .any(|i| i.document.id == id && i.candidates.iter().any(|c| c.payment == payment));
+        let offered = list(dirs)?.iter().any(|i| {
+            let asked = i.candidates.iter().map(|c| &c.payment);
+            let found = i.paid_by.iter().filter(|_| i.automatic);
+            i.document.id == id && asked.chain(found).any(|p| *p == payment)
+        });
         if !offered {
             bail!("This payment is no longer among the suggestions");
         }
@@ -280,6 +316,13 @@ impl Bank {
             }
         }
         Ok(bank)
+    }
+
+    /// Removes one such payment.
+    fn take(&mut self, payment: &Payment) {
+        if let Some(i) = self.lines.iter().position(|l| l.payment == *payment) {
+            self.lines.remove(i);
+        }
     }
 
     /// The bank lines that may have paid the invoice; the best kind there is, and only that.
@@ -530,39 +573,52 @@ mod tests {
                     .map(|c| chrono::Datelike::day(&c.payment.date))
                     .collect()
             };
-            let state = invoices
-                .iter()
-                .map(|i| (i.document.id, i.paid_by.is_some(), days(&i.candidates)));
+            let state = invoices.iter().map(|i| {
+                let paid = i.paid_by.as_ref().map(|p| chrono::Datelike::day(&p.date));
+                (i.document.id, paid, i.automatic, days(&i.candidates))
+            });
             state.collect::<Vec<_>>()
         };
         let payment = |date| line(date, -12000, "Lampenwelt Müller", "").payment;
+        let unclear = [
+            (2, None, false, vec![11, 12]),
+            (1, None, false, vec![11, 12]),
+        ];
+        assert_eq!(state(), unclear);
+
+        // The answer for one makes the other a clear case.
+        answer(&dirs, 1, payment("2026-03-11"), true).unwrap();
         assert_eq!(
             state(),
-            [(2, false, vec![11, 12]), (1, false, vec![11, 12])]
+            [(2, Some(12), true, vec![]), (1, Some(11), false, vec![])]
         );
-
-        answer(&dirs, 1, payment("2026-03-11"), true).unwrap();
-        assert_eq!(state(), [(2, false, vec![12]), (1, true, vec![])]);
         let (_, lines) = crate::report::bank_lines(&dirs, &Default::default()).unwrap();
         let titles: Vec<_> = lines
             .iter()
-            .map(|l| l.invoice.as_ref().map(|i| (i.title.as_str(), i.confirmed)))
+            .map(|l| l.invoice.as_ref().map(|i| (i.title.as_str(), i.paid)))
             .collect();
         assert_eq!(
             titles,
-            [Some(("Rechnung 1", true)), Some(("Rechnung 2", false))]
+            [Some(("Rechnung 1", true)), Some(("Rechnung 2", true))]
         );
         // Taken by now.
         assert!(answer(&dirs, 2, payment("2026-03-11"), true).is_err());
 
+        // The user can refuse what was found automatically.
         answer(&dirs, 2, payment("2026-03-12"), false).unwrap();
-        assert_eq!(state(), [(2, false, vec![]), (1, true, vec![])]);
-
-        ask_again(&dirs, 1).unwrap();
-        ask_again(&dirs, 2).unwrap();
         assert_eq!(
             state(),
-            [(2, false, vec![11, 12]), (1, false, vec![11, 12])]
+            [(2, None, false, vec![]), (1, Some(11), false, vec![])]
+        );
+
+        // Two invoices for one payment are unclear.
+        ask_again(&dirs, 1).unwrap();
+        ask_again(&dirs, 2).unwrap();
+        conn.execute("delete from statement where date = '2026-03-12'", [])
+            .unwrap();
+        assert_eq!(
+            state(),
+            [(2, None, false, vec![11]), (1, None, false, vec![11])]
         );
     }
 }

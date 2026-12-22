@@ -3,6 +3,11 @@
 {% block title %}Invoices · SpenderBender{% endblock %}
 {% macro name(invoice) %}{% if let Some(link) = invoice.link %}<a href="{{ link }}" target="_blank" rel="noreferrer">{{ invoice.title }}</a>{% else %}{{ invoice.title }}{% endif %} <small class="note">{{ invoice.date }}</small>{% endmacro %}
 {% macro ask_again(invoice, label) %}<form method="post" action="/invoices/ask-again"><input type="hidden" name="id" value="{{ invoice.id }}"><button class="pure-button" type="submit">{{ label }}</button></form>{% endmacro %}
+{% macro payment_fields(invoice, p) %}<input type="hidden" name="id" value="{{ invoice.id }}">
+<input type="hidden" name="account" value="{{ p.payment.account }}">
+<input type="hidden" name="date" value="{{ p.payment.date }}">
+<input type="hidden" name="cents" value="{{ p.payment.cents }}">
+<input type="hidden" name="payee" value="{{ p.payment.payee }}">{% endmacro %}
 {% block content %}
 <h1>Invoices</h1>
 {% if let Some(message) = message %}<p class="message">{{ message }}</p>{% endif %}
@@ -25,11 +30,7 @@
   <div class="invoice-name"><span>{% call name(invoice) %}{% endcall %}</span><b class="amount">{{ invoice.total }}</b></div>
   {% for p in invoice.payments %}
   <form class="payment" method="post" action="/invoices/answer">
-    <input type="hidden" name="id" value="{{ invoice.id }}">
-    <input type="hidden" name="account" value="{{ p.payment.account }}">
-    <input type="hidden" name="date" value="{{ p.payment.date }}">
-    <input type="hidden" name="cents" value="{{ p.payment.cents }}">
-    <input type="hidden" name="payee" value="{{ p.payment.payee }}">
+    {% call payment_fields(invoice, p) %}{% endcall %}
     <span>{{ p.date }} · {{ p.payment.account }}<br>{{ p.payment.payee }}{% if !p.note.is_empty() %}<br><small class="note">{{ p.note }}</small>{% endif %}</span>
     <span class="amount">{{ p.amount }}</span>
     <span class="answers"><button class="pure-button pure-button-primary" name="answer" value="yes" type="submit">Yes</button>
@@ -56,7 +57,7 @@
 <div class="table wide"><table class="pure-table pure-table-horizontal">
   <tbody>
     {% for invoice in paid %}
-    <tr><td>{% call name(invoice) %}{% endcall %}</td>{% for p in invoice.payments %}<td>{{ p.date }} · {{ p.payment.payee }}</td><td class="amount">{{ p.amount }}</td>{% endfor %}<td>{% call ask_again(invoice, "Undo") %}{% endcall %}</td></tr>
+    <tr><td>{% call name(invoice) %}{% endcall %}</td>{% for p in invoice.payments %}<td>{{ p.date }} · {{ p.payment.payee }}{% if invoice.automatic %} <small class="note">matched automatically</small>{% endif %}</td><td class="amount">{{ p.amount }}</td>{% endfor %}<td>{% if invoice.automatic %}{% for p in invoice.payments %}<form method="post" action="/invoices/answer">{% call payment_fields(invoice, p) %}{% endcall %}<button class="pure-button" name="answer" value="no" type="submit">Wrong</button></form>{% endfor %}{% else %}{% call ask_again(invoice, "Undo") %}{% endcall %}{% endif %}</td></tr>
     {% endfor %}
   </tbody>
 </table></div>

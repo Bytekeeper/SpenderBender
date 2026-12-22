@@ -32,6 +32,7 @@ struct InvoiceView {
     date: String,
     total: String,
     refused: usize,
+    automatic: bool,
     payments: Vec<PaymentView>,
 }
 
@@ -175,6 +176,7 @@ fn view(server: &Shared, invoice: &Invoice) -> InvoiceView {
         date: invoice.document.date.format("%d.%m.%Y").to_string(),
         total: invoice.total.map(amount).unwrap_or_default(),
         refused: invoice.refused,
+        automatic: invoice.automatic,
         payments: confirmed.chain(candidates).collect(),
     }
 }

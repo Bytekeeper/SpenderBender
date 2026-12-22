@@ -151,11 +151,12 @@ to every user.
 The server reads the documents when it starts and then every hour. Their number, title, date and text
 are kept in `data/paperless.json`, not the files themselves.
 
-**Invoices** then asks which payment belongs to each invoice. It suggests bank lines with the same
-amount up to 14 days before or after the invoice whose payee the invoice names. If there is none, it
-looks for a later payment to that payee with up to 15 € on top, as after a reminder, and last for any
-payment of the same amount. Nothing is linked without a **Yes**; the answers are in `data/invoices.toml`.
-A bank line in **Transactions** links to its confirmed invoice, or shows "invoice?" for a suggested one. It never changes an amount: only bank lines count.
+**Invoices** then shows which payment belongs to each invoice. A bank line with the same amount, up to
+14 days before or after the invoice, whose payee the invoice names, is linked right away if it is the
+only one and fits no other invoice. Otherwise the page asks. If there is no such line, it suggests a
+later payment to that payee with up to 15 € on top, as after a reminder, and last any payment of the
+same amount. The answers are in `data/invoices.toml`; saying **Wrong** to an automatic link is one, too.
+A bank line in **Transactions** links to its invoice, or shows "invoice?" for a suggested one. It never changes an amount: only bank lines count.
 
 ### Web interface
 
