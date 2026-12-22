@@ -65,7 +65,7 @@ nav button { width: 100%; border: 0; background: none; text-align: left; }
 .more > div { position: absolute; right: 0; z-index: 1; min-width: 9em; border: 1px solid var(--border); background: var(--panel); box-shadow: 0 2px 8px var(--shadow); }
 .spending nav .spending, .transactions nav .transactions, .groups nav .groups, .receipts nav .receipts,
 .accounts nav .accounts, .invoices nav .invoices, .settings nav .settings, .phone nav .phone,
-:is(.accounts, .invoices, .settings, .phone) nav summary { color: var(--text); box-shadow: inset 0 -3px var(--accent); }
+:is(.accounts, .settings, .phone) nav summary { color: var(--text); box-shadow: inset 0 -3px var(--accent); }
 @media (max-width: 640px) {
   nav { font-size: 0.9em; }
   nav .brand { width: 100%; padding-bottom: 0; }
@@ -101,6 +101,7 @@ pre { background: var(--hover); padding: 0.5em; overflow-x: auto; }
 .invoice { max-width: 760px; margin-bottom: 1em; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
 .invoice > * { display: flex; flex-wrap: wrap; gap: 0.5em 1em; align-items: center; padding: 0.7em 1em; }
 .invoice > * > span:first-of-type { flex: 1; min-width: 12em; overflow-wrap: anywhere; }
+.invoice:target { border-color: var(--link); outline: 1px solid var(--link); }
 .payment { border-top: 1px solid var(--line); }
 .answers { white-space: nowrap; }
 .sort { display: inline-flex; gap: 0.5em; align-items: center; }

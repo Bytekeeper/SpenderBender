@@ -21,7 +21,7 @@
 {% if !to_confirm.is_empty() %}
 <h2>Is this the payment?</h2>
 {% for invoice in to_confirm %}
-<section class="invoice">
+<section class="invoice" id="invoice-{{ invoice.id }}">
   <div class="invoice-name"><span>{% call name(invoice) %}{% endcall %}</span><b class="amount">{{ invoice.total }}</b></div>
   {% for p in invoice.payments %}
   <form class="payment" method="post" action="/invoices/answer">

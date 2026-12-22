@@ -2,7 +2,7 @@
 //! learned from them, or from a TOML file given to the command-line reports.
 
 use crate::import::{import, ImportConfig, Record};
-use crate::invoices::{self, Paid, Payment};
+use crate::invoices::{self, AtLine, Payment};
 use crate::learn::{alike_key, payment_key, Example, Learner, Words};
 use crate::receipts::Item;
 use crate::sorting::{self, GroupType, Sorting};
@@ -611,8 +611,8 @@ pub struct Line {
     pub receipt: Option<String>,
     /// What was bought, if the receipt's items add up to its total.
     pub items: Vec<Item>,
-    /// The invoice the user confirmed for this line.
-    pub invoice: Option<Paid>,
+    /// The invoice this line paid, or may have paid.
+    pub invoice: Option<AtLine>,
 }
 
 /// The bank accounts to choose from, and the bank lines as the bank listed them, by date.
@@ -620,7 +620,7 @@ pub fn bank_lines(dirs: &Dirs, filter: &Filter) -> Result<(Vec<String>, Vec<Line
     store::read(dirs, |conn| {
         let mut lines = Vec::new();
         let mut items = receipt_items(conn)?;
-        let mut invoices = invoices::paid(dirs)?;
+        let mut invoices = invoices::by_payment(dirs)?;
         for_each_line(conn, filter, |l| {
             lines.push(line(&l, String::new(), &mut items, &mut invoices));
         })?;
@@ -638,7 +638,7 @@ pub fn spending_lines(
     store::read(dirs, |conn| {
         let mut groups = data_groups(dirs, conn)?;
         let mut items = receipt_items(conn)?;
-        let mut invoices = invoices::paid(dirs)?;
+        let mut invoices = invoices::by_payment(dirs)?;
         let mut lines = Vec::new();
         for_each_spending(conn, filter, |l| {
             let line_group = groups.group(&l.record);
@@ -654,7 +654,7 @@ fn line(
     line: &DbLine<'_>,
     group: String,
     items: &mut HashMap<String, Vec<Item>>,
-    invoices: &mut HashMap<Payment, Vec<Paid>>,
+    invoices: &mut HashMap<Payment, Vec<AtLine>>,
 ) -> Line {
     let record = &line.record;
     let payment = Payment {

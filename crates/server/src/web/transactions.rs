@@ -46,7 +46,9 @@ struct Line {
 
 struct InvoiceView {
     title: String,
+    /// To Paperless, or to the question if it is only a suggestion.
     link: String,
+    confirmed: bool,
     fee: Option<String>,
 }
 
@@ -141,9 +143,10 @@ fn lines_page(server: &Shared, query: &str, spending: bool) -> Result<LinesPage>
                 receipt: t.receipt,
                 invoice: t.invoice.map(|i| InvoiceView {
                     link: match &server.paperless {
-                        Some(paperless) => paperless.document_link(i.id),
-                        None => "/invoices".into(),
+                        Some(paperless) if i.confirmed => paperless.document_link(i.id),
+                        _ => format!("/invoices#invoice-{}", i.id),
                     },
+                    confirmed: i.confirmed,
                     title: i.title,
                     fee: i.fee.map(|cents| euro(cents as f64 / 100.0)),
                 }),

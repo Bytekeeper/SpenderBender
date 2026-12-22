@@ -127,38 +127,39 @@ pub fn list(dirs: &Dirs) -> Result<Vec<Invoice>> {
 }
 
 /// An invoice as it shows at its bank line.
-pub struct Paid {
+pub struct AtLine {
     pub id: u64,
     pub title: String,
+    /// The user said yes to it; otherwise it is only a suggestion.
+    pub confirmed: bool,
     /// What was paid on top of the total.
     pub fee: Option<i64>,
 }
 
-/// The confirmed invoices by their payment. Equal payments have one invoice each.
-pub(crate) fn paid(dirs: &Dirs) -> Result<HashMap<Payment, Vec<Paid>>> {
-    let mut documents: HashMap<String, Document> = documents(dirs)?
-        .into_iter()
-        .map(|d| (d.id.to_string(), d))
-        .collect();
-    let mut paid: HashMap<Payment, Vec<Paid>> = HashMap::new();
-    for (id, payment) in answers(dirs)?.paid_by {
-        // Without its tag in Paperless, an invoice is gone here, too.
-        let Some(document) = documents.remove(&id) else {
-            continue;
-        };
-        let totals = totals(&document.text);
-        let fee = totals
-            .iter()
-            .max()
-            .map(|total| -payment.cents - total)
-            .filter(|&fee| fee > 0 && !totals.contains(&-payment.cents));
-        paid.entry(payment).or_default().push(Paid {
-            id: document.id,
-            title: document.title,
-            fee,
-        });
+/// The invoices by the payment they have or may have, confirmed ones last. Equal payments have
+/// one invoice each.
+pub(crate) fn by_payment(dirs: &Dirs) -> Result<HashMap<Payment, Vec<AtLine>>> {
+    let mut found: HashMap<Payment, Vec<AtLine>> = HashMap::new();
+    let mut invoices = list(dirs)?;
+    invoices.sort_by_key(|i| i.paid_by.is_some());
+    for invoice in invoices {
+        let confirmed = invoice.paid_by.is_some();
+        let totals = totals(&invoice.document.text);
+        let candidates = invoice.candidates.into_iter().map(|c| c.payment);
+        for payment in invoice.paid_by.into_iter().chain(candidates) {
+            let fee = invoice
+                .total
+                .map(|total| -payment.cents - total)
+                .filter(|&fee| fee > 0 && !totals.contains(&-payment.cents));
+            found.entry(payment).or_default().push(AtLine {
+                id: invoice.document.id,
+                title: invoice.document.title.clone(),
+                confirmed,
+                fee,
+            });
+        }
     }
-    Ok(paid)
+    Ok(found)
 }
 
 /// Saves whether the payment is the one for the invoice.
@@ -545,9 +546,12 @@ mod tests {
         let (_, lines) = crate::report::bank_lines(&dirs, &Default::default()).unwrap();
         let titles: Vec<_> = lines
             .iter()
-            .map(|l| l.invoice.as_ref().map(|i| i.title.as_str()))
+            .map(|l| l.invoice.as_ref().map(|i| (i.title.as_str(), i.confirmed)))
             .collect();
-        assert_eq!(titles, [Some("Rechnung 1"), None]);
+        assert_eq!(
+            titles,
+            [Some(("Rechnung 1", true)), Some(("Rechnung 2", false))]
+        );
         // Taken by now.
         assert!(answer(&dirs, 2, payment("2026-03-11"), true).is_err());
 
