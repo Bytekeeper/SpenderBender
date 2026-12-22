@@ -81,7 +81,7 @@ impl From<DirArgs> for Dirs {
 struct SpendingArgs {
     #[command(flatten)]
     dirs: DirArgs,
-    /// Group mapping file, with [parties] and [items]; default data/groups.toml
+    /// Group mapping file, with [parties] and [items]; default is the sorting done in the browser
     #[arg(short, long)]
     groups: Option<PathBuf>,
     /// Only these accounts (repeatable); cash receipts are in the account "cash"

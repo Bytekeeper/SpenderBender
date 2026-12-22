@@ -1,5 +1,5 @@
 //! Payees and payments the user sorted into groups by clicking.
-//! Kept in `data/sorting.toml`, apart from the hand-written `groups.toml`.
+//! Kept in `data/sorting.toml`.
 
 use crate::store::{read_toml, Dirs};
 use anyhow::{bail, Context, Result};

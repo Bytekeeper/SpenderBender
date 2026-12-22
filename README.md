@@ -136,15 +136,14 @@ fingerprint it shows (SHA-256) with the pin `spenben serve` prints, then accept 
 
 - **Spending**: spending per month and group as a chart and a table, filtered by dates and
   accounts, also as an Excel download. Transfers between two of the selected accounts are
-  left out, if the bank format has an `iban` column. Groups come from `data/groups.toml` (see "Spending
-  report"), read on every page load.
+  left out, if the bank format has an `iban` column. Groups come from the **Groups** page.
 - **Groups**: sort payees into groups by clicking, largest amounts first. Payments that
-  clearly fit what you or your rules sorted get their group by themselves; less clear ones
+  clearly fit what you sorted get their group by themselves; less clear ones
   get a suggestion to confirm, both with the words they come from. Click on the number of
   payments to sort them one by one, as with PayPal, which is one payee for many shops. A group
   can also be money you saved, which isn't part of the spending total, or be left out. Kept in
   `data/sorting.toml`. The order is: your click on a payment, your click on a payee,
-  `groups.toml`, automatic.
+  automatic.
 - **Receipts**: all receipts with their status and bank line; upload photos here too. A
   receipt's page shows the photo, the items found and the text they were read from. Fixing
   a misread price or name in that text and saving reads the receipt again; the corrected
@@ -153,9 +152,8 @@ fingerprint it shows (SHA-256) with the pin `spenben serve` prints, then accept 
   its CSV exports. Exports may overlap; repeated lines count once. A file the format can't
   read is refused.
 
-- **Settings**: `groups.toml` and `links.toml` as text, checked before saving; a broken
-  regular expression or a misspelled key is refused. Parties and receipt items without a
-  group are listed next to the groups.
+- **Settings**: `links.toml` as text, checked before saving; a broken regular expression or a
+  misspelled key is refused.
 
 `formats/words/` helps with sorting: common shops and words by section, short forms such as
 "Apo", and words that say nothing about a group. Once two payees of a section are in one of
@@ -214,7 +212,8 @@ spenben spending -g my_groups.toml --from 2026-01-01 -o spending.xlsx
 ```
 
 Like `report`, but over all imported accounts and with receipt items in place of the bank
-lines they explain. Items without a match in the `[items]` section of the group file count in
+lines they explain. Without `-g`, groups come from the **Groups** page. With a group file, only
+its lines count. Items without a match in the `[items]` section of the group file count in
 their shop's group, so food from a supermarket stays "Lebensmittel" without any lines; only
 the other things bought there need one. In both sections, the first matching line wins.
 

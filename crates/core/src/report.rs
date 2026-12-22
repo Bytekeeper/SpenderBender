@@ -1,5 +1,5 @@
-//! Sums spending per group and month. Groups come from a TOML file that maps bank line
-//! parties and receipt item names to group names.
+//! Sums spending per group and month. Groups come from the user's clicks and what is
+//! learned from them, or from a TOML file given to the command-line reports.
 
 use crate::import::{import, ImportConfig, Record};
 use crate::learn::{alike_key, payment_key, Example, Learner, Words};
@@ -119,10 +119,8 @@ fn party<'r>(record: &Record<'r>) -> &'r str {
 pub enum SortedBy {
     /// The user sorted this payment.
     Payment,
-    /// The user sorted the payee.
+    /// The user sorted the payee, by a click or a line in the group file of a report.
     User,
-    /// A line in `groups.toml`.
-    Rule,
     /// It shares enough words with sorted payments.
     Learned,
     /// Only a guess for the user to confirm; the payment has no group yet.
@@ -191,7 +189,7 @@ impl Groups {
                     .filter(|key| !own.is_some_and(|own| own.contains_key(*key)))
                     .map(String::as_str)
                     .collect(),
-                group: self.payee_group(payee).map(|(group, _)| group),
+                group: self.payee_group(payee),
                 single: false,
             });
         }
@@ -210,16 +208,11 @@ impl Groups {
         Ok(())
     }
 
-    /// All groups from rules and clicks.
+    /// All groups the user sorted something into.
     fn known_groups(&self) -> BTreeSet<String> {
-        let rules = self.group_matchers.iter().chain(&self.item_matchers);
         let payments = self.sorting.payments.values().flat_map(|p| p.values());
-        rules
-            .map(|(_, group)| group)
-            .chain(self.sorting.payees.values())
-            .chain(payments)
-            .cloned()
-            .collect()
+        let payees = self.sorting.payees.values();
+        payees.chain(payments).cloned().collect()
     }
 
     /// `item` is the name of a receipt item that replaces part of a bank line, `bank_text` the
@@ -238,16 +231,16 @@ impl Groups {
         *self.stats_summary.entry(key).or_insert(0.0) += record.amount;
     }
 
-    /// The group for all payments of a payee, by click or rule. `payee` in lowercase.
-    fn payee_group(&self, payee: &str) -> Option<(&str, SortedBy)> {
+    /// The group for all payments of a payee, by click or group file. `payee` in lowercase.
+    fn payee_group(&self, payee: &str) -> Option<&str> {
         if let Some(group) = self.sorting.payees.get(payee) {
-            return Some((group, SortedBy::User));
+            return Some(group);
         }
         let (_, group) = self
             .group_matchers
             .iter()
             .find(|(r, _)| r.is_match(payee))?;
-        Some((group, SortedBy::Rule))
+        Some(group)
     }
 
     /// `payee` in lowercase.
@@ -256,7 +249,7 @@ impl Groups {
         let (group, by) = match own.and_then(|own| own.get(&payment_key(bank_text))) {
             Some(group) => (group.as_str(), SortedBy::Payment),
             None => match self.payee_group(payee) {
-                Some(found) => found,
+                Some(group) => (group, SortedBy::User),
                 None => {
                     let guess = self.learner.guess(payee, bank_text)?;
                     let by = if guess.certain {
@@ -447,34 +440,20 @@ pub struct Filter {
     pub accounts: Vec<String>,
 }
 
-/// Fails on a broken regular expression or a group that isn't text.
-pub fn check_groups(config: &GroupConfig) -> Result<()> {
-    matchers(&config.parties).context("[parties]")?;
-    matchers(&config.items).context("[items]")?;
-    Ok(())
-}
-
 pub fn load_groups(path: &Path) -> Result<GroupConfig> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("Reading {}", path.display()))?;
     toml::from_str(&text).with_context(|| format!("Parsing {}", path.display()))
 }
 
-/// The groups of the data folder, from `groups.toml` and `sorting.toml`; without them every
-/// party is its own group.
+/// The groups the user sorted by clicking, and those learned from them.
 fn data_groups(dirs: &Dirs, conn: &Connection) -> Result<Groups> {
-    let path = dirs.data.join("groups.toml");
-    let config = if path.exists() {
-        load_groups(&path)?
-    } else {
-        GroupConfig::default()
-    };
-    let mut groups = Groups::new(config, sorting::load(dirs)?)?;
+    let mut groups = Groups::new(GroupConfig::default(), sorting::load(dirs)?)?;
     groups.learn(conn, Words::load(dirs)?)?;
     Ok(groups)
 }
 
-/// Spending in the database, grouped by `groups`, or by `data/groups.toml` if `None`.
+/// Spending in the database, grouped by `groups`, or by the user's clicks if `None`.
 /// `None` if nothing matches the filter.
 pub fn spending(
     dirs: &Dirs,

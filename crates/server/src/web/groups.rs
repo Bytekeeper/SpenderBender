@@ -267,13 +267,12 @@ fn groups_page(
     message: Option<String>,
     error: Option<String>,
 ) -> GroupsPage {
-    let (mut unsorted, mut learned, mut user, mut rule) = (vec![], vec![], vec![], vec![]);
+    let (mut unsorted, mut learned, mut user) = (vec![], vec![], vec![]);
     for payee in payees.payees {
         let rows = match payee.sorted.as_ref().map(|s| s.by) {
             None | Some(SortedBy::Suggested) => &mut unsorted,
             Some(SortedBy::Learned) => &mut learned,
             Some(SortedBy::User | SortedBy::Payment) => &mut user,
-            Some(SortedBy::Rule) => &mut rule,
         };
         rows.push(row(payee));
     }
@@ -282,16 +281,11 @@ fn groups_page(
         sorted: vec![
             (
                 "Sorted automatically",
-                "From words they share with payments you or your rules sorted. If one is wrong, \
-                 change its group.",
+                "From words they share with payments you sorted. If one is wrong, change its \
+                 group.",
                 learned,
             ),
             ("Sorted by you", "", user),
-            (
-                "Sorted by rules",
-                "From the rules under Settings. A group you choose here wins over the rule.",
-                rule,
-            ),
         ],
         groups: group_types(payees.groups),
         message,
