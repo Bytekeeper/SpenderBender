@@ -7,7 +7,7 @@ use askama::Template;
 use axum::extract::{RawQuery, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
-use chrono::NaiveDate;
+use chrono::{Datelike, Days, Local, Months, NaiveDate};
 use spenben_core::export;
 use spenben_core::report::{self, Aggregate, Filter, GroupRow, Overview};
 
@@ -23,6 +23,7 @@ struct SpendingPage {
     to: String,
     /// Account name and whether it is selected.
     accounts: Vec<(String, bool)>,
+    periods: Vec<Period>,
     /// Label and amount of the sums at the top.
     figures: Vec<(&'static str, String)>,
     months: Vec<String>,
@@ -36,6 +37,13 @@ struct SpendingPage {
     chart: String,
     message: Option<String>,
     ungrouped: usize,
+}
+
+/// A button that shows everything since a date.
+struct Period {
+    label: &'static str,
+    query: String,
+    current: bool,
 }
 
 struct Row {
@@ -120,6 +128,14 @@ pub async fn export(
 fn spending_page(server: &Shared, query: &str) -> Result<SpendingPage> {
     let (filter, from, to) = parse_filter(query);
     let (accounts, result) = report::accounts_and_spending(&server.dirs, &filter)?;
+    let periods = period_starts(Local::now().date_naive())
+        .into_iter()
+        .map(|(label, start)| Period {
+            label,
+            query: period_query(start, &filter.accounts),
+            current: filter.from == Some(start) && filter.to.is_none(),
+        })
+        .collect();
     let accounts = accounts
         .into_iter()
         .map(|a| {
@@ -132,6 +148,7 @@ fn spending_page(server: &Shared, query: &str) -> Result<SpendingPage> {
         from,
         to,
         accounts,
+        periods,
         figures: Vec::new(),
         months: Vec::new(),
         spending: Vec::new(),
@@ -154,6 +171,25 @@ fn spending_page(server: &Shared, query: &str) -> Result<SpendingPage> {
     };
     fill(&mut page, &result, &filter)?;
     Ok(page)
+}
+
+/// "Last 3 months" is the current month and the two before it.
+fn period_starts(today: NaiveDate) -> [(&'static str, NaiveDate); 3] {
+    let month = today - Days::new(today.day0().into());
+    [
+        ("This month", month),
+        ("Last 3 months", month - Months::new(2)),
+        ("This year", month - Months::new(month.month0())),
+    ]
+}
+
+fn period_query(from: NaiveDate, accounts: &[String]) -> String {
+    let mut query = form_urlencoded::Serializer::new(String::new());
+    query.append_pair("from", &from.to_string());
+    for account in accounts {
+        query.append_pair("account", account);
+    }
+    query.finish()
 }
 
 /// The page with the lines for one group and period, within the filter.
@@ -243,4 +279,24 @@ fn fill(page: &mut SpendingPage, result: &Aggregate, filter: &Filter) -> Result<
     // "<" could end the script element early, e.g. in a party named "</script>".
     page.chart = serde_json::to_string(&chart)?.replace('<', "\\u003c");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn periods_start_on_the_first_of_a_month() {
+        let day = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        let starts = |today| period_starts(today).map(|(_, start)| start);
+        assert_eq!(
+            starts(day(2026, 12, 31)),
+            [day(2026, 12, 1), day(2026, 10, 1), day(2026, 1, 1)]
+        );
+        // The three months can reach into the year before.
+        assert_eq!(
+            starts(day(2027, 1, 1)),
+            [day(2027, 1, 1), day(2026, 11, 1), day(2027, 1, 1)]
+        );
+    }
 }

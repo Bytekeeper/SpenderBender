@@ -4,6 +4,9 @@
 {% block content %}
 <h1>Spending</h1>
 
+<p class="periods">
+  {% for period in periods %}<a class="pure-button" href="/?{{ period.query }}"{% if period.current %} aria-current="true"{% endif %}>{{ period.label }}</a>{% endfor %}
+</p>
 <form class="pure-form filter" method="get" action="/">
   <label>From <input type="date" name="from" value="{{ from }}"></label>
   <label>To <input type="date" name="to" value="{{ to }}"></label>

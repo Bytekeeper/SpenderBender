@@ -135,7 +135,7 @@ token. The browser warns once about the certificate, as no authority signed it: 
 fingerprint it shows (SHA-256) with the pin `spenben serve` prints, then accept it.
 
 - **Spending**: spending per month and group as a chart and a table, filtered by dates and
-  accounts, also as an Excel download. Transfers between two of the selected accounts are
+  accounts, with buttons for common periods, also as an Excel download. Transfers between two of the selected accounts are
   left out, if the bank format has an `iban` column. Groups come from the **Groups** page.
 - **Groups**: sort payees into groups by clicking, largest amounts first. Payments that
   clearly fit what you sorted get their group by themselves; less clear ones
