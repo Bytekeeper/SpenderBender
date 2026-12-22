@@ -1,4 +1,5 @@
 pub mod ocr;
+mod other_shop;
 
 use anyhow::{Context, Result, anyhow};
 use chrono::{Datelike, NaiveDate, NaiveTime};
@@ -190,10 +191,10 @@ pub fn balancing_alternative(
 }
 
 pub fn parse(text: &str, formats: &[ShopFormat]) -> Result<Receipt> {
-    let format = formats
-        .iter()
-        .find(|f| f.detect.is_match(text))
-        .ok_or_else(|| anyhow!("No shop format matches this receipt"))?;
+    let Some(format) = formats.iter().find(|f| f.detect.is_match(text)) else {
+        return other_shop::parse(text)
+            .ok_or_else(|| anyhow!("No shop format matches this receipt, and it has no total"));
+    };
     let matches = |regex: &Option<Regex>| regex.as_ref().is_some_and(|r| r.is_match(text));
     let payment = if matches(&format.card) {
         Payment::Card
@@ -215,16 +216,7 @@ pub fn parse(text: &str, formats: &[ShopFormat]) -> Result<Receipt> {
         if receipt.date.is_none()
             && let Some(c) = format.date.captures(line)
         {
-            receipt.date = NaiveDate::parse_from_str(&c["date"], &format.date_format)
-                .ok()
-                // "%Y" also reads a two-digit year, which some receipt lines print.
-                .and_then(|d| {
-                    if d.year() < 100 {
-                        d.with_year(d.year() + 2000)
-                    } else {
-                        Some(d)
-                    }
-                });
+            receipt.date = parse_date(&c["date"], &format.date_format);
         }
         if receipt.time.is_none()
             && let Some(c) = format.time.as_ref().and_then(|r| r.captures(line))
@@ -344,6 +336,16 @@ fn pair_by_order(text: &str, format: &ShopFormat) -> Option<Vec<Item>> {
 
 fn tax_class(captures: &regex::Captures) -> Option<char> {
     captures.name("tax")?.as_str().chars().next()
+}
+
+fn parse_date(date: &str, format: &str) -> Option<NaiveDate> {
+    let date = NaiveDate::parse_from_str(date, format).ok()?;
+    // "%Y" also reads a two-digit year, which some receipt lines print.
+    if date.year() < 100 {
+        date.with_year(date.year() + 2000)
+    } else {
+        Some(date)
+    }
 }
 
 /// Expects exactly two decimals, which the format regexes enforce. Some shops print a

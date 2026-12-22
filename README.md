@@ -29,6 +29,8 @@ belongs in `core`.
 The `receipt` crate reads phone photos of shop receipts with the PaddleOCR PP-OCRv6 models,
 run in pure Rust by [tract](https://github.com/sonos/tract). Photos may be tilted, sideways or upside down.
 Shop layouts are described in `formats/receipts/*.toml`.
+Other shops are read by the words most German receipts share, such as "Summe" or "Rückgeld", with
+more mistakes in the items. This keeps small local shops, which would show where you live, out of the repo.
 
 Download the models once (about 30 MB):
 
