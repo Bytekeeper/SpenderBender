@@ -20,7 +20,7 @@
 <dl class="figures">
   {% for (label, amount) in figures %}<div><dt>{{ label }}</dt><dd>{{ amount }} €</dd></div>{% endfor %}
 </dl>
-<div class="chart"><canvas id="chart"></canvas></div>
+<div class="chart"><div><canvas id="chart"></canvas></div></div>
 <script type="application/json" id="chart-data">{{ chart|safe }}</script>
 <script src="/static/chart.js"></script>
 <script src="/static/spending.js"></script>
@@ -36,13 +36,13 @@
     {% endfor %}
     <tr class="sum"><td>{{ total.name }}</td>{% for (amount, _) in total.months %}<td class="amount">{{ amount }}</td>{% endfor %}<td class="amount">{{ total.total.0 }}</td><td class="amount">{{ total.per_month }}</td></tr>
     {% if !income.is_empty() %}
-    <tr class="heading"><td colspan="99">Income</td></tr>
+    <tr class="heading"><td colspan="99"><span>Income</span></td></tr>
     {% for row in income %}
     <tr><td>{{ row.name }}</td>{% for (amount, link) in row.months %}<td class="amount">{% if link.is_empty() %}{{ amount }}{% else %}<a href="{{ link }}">{{ amount }}</a>{% endif %}</td>{% endfor %}<td class="amount">{% if row.total.1.is_empty() %}{{ row.total.0 }}{% else %}<a href="{{ row.total.1 }}">{{ row.total.0 }}</a>{% endif %}</td><td class="amount">{{ row.per_month }}</td></tr>
     {% endfor %}
     {% endif %}
     {% if !saved.is_empty() %}
-    <tr class="heading"><td colspan="99">Saved (not part of the total)</td></tr>
+    <tr class="heading"><td colspan="99"><span>Saved (not part of the total)</span></td></tr>
     {% for row in saved %}
     <tr><td>{{ row.name }}</td>{% for (amount, link) in row.months %}<td class="amount">{% if link.is_empty() %}{{ amount }}{% else %}<a href="{{ link }}">{{ amount }}</a>{% endif %}</td>{% endfor %}<td class="amount">{% if row.total.1.is_empty() %}{{ row.total.0 }}{% else %}<a href="{{ row.total.1 }}">{{ row.total.0 }}</a>{% endif %}</td><td class="amount">{{ row.per_month }}</td></tr>
     {% endfor %}
