@@ -109,7 +109,7 @@ fn process(dirs: &Dirs, ocr: &mut Option<Ocr>, path: &Path) -> Result<StoredRece
     let mut conn = open_db(dirs)?;
     let tx = conn.transaction()?;
     db::put_receipt(&tx, &stored)?;
-    // The new receipt may explain a bank line or a cash withdrawal.
+    // The new receipt may explain a bank line.
     store::link_all(&tx, dirs, &formats)?;
     tx.commit()?;
     Ok(stored)

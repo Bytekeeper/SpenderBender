@@ -1,42 +1,28 @@
-//! Links receipts to the bank lines that paid them, so spending can be shown per item
-//! instead of one sum per shop visit. Card receipts link to their payment; cash receipts
-//! are paid from earlier cash withdrawals.
+//! Links card receipts to the bank lines that paid them, to show what was bought.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use chrono::NaiveDate;
 use receipt::ShopFormat;
 use regex::Regex;
 use rusqlite::{params, Connection};
+use serde::de::IgnoredAny;
 use serde::Deserialize;
 use std::collections::HashSet;
 
 /// Card payments are booked on the day of purchase or up to this many days later.
 const MAX_BOOKING_DELAY_DAYS: i64 = 3;
-/// Cash is spent within this many days of withdrawing it. Without a limit, new receipts would
-/// be paid from withdrawals made years before receipts were collected.
-const MAX_CASH_AGE_DAYS: i64 = 60;
-
-/// Rules and corrections for the matching, from `data/links.toml`.
+/// Corrections for the matching, from `data/links.toml`.
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Overrides {
-    /// Finds cash withdrawals in a bank line's parties and description.
-    cash_withdrawal: Option<String>,
+    /// Accepted without effect, so files that still have it can be read.
+    #[serde(rename = "cash_withdrawal")]
+    _cash_withdrawal: Option<IgnoredAny>,
     /// Receipts that have no bank line, e.g. paid with a card whose statements aren't imported.
     #[serde(default)]
     no_link: Vec<String>,
     #[serde(default)]
     link: Vec<ManualLink>,
-}
-
-impl Overrides {
-    /// Fails on what linking would trip over later, e.g. a broken regular expression.
-    pub fn check(&self) -> Result<()> {
-        if let Some(pattern) = &self.cash_withdrawal {
-            Regex::new(pattern).context("cash_withdrawal")?;
-        }
-        Ok(())
-    }
 }
 
 /// Bank lines have no stable ID, so one is named by account, date and amount.
@@ -81,9 +67,6 @@ pub struct Unlinked {
 pub struct LinkSummary {
     pub automatic: usize,
     pub manual: usize,
-    pub cash_withdrawals: usize,
-    /// Cash receipts that no withdrawal paid for, e.g. cash from outside the imported accounts.
-    pub uncovered_cash_cents: i64,
     /// Card receipts old enough that their bank line should be imported already.
     pub missing: Vec<Unlinked>,
     /// Entries of links.toml that match nothing.
@@ -192,89 +175,12 @@ pub fn link_all(
         })
         .collect();
 
-    let cash_pattern = match &overrides.cash_withdrawal {
-        Some(pattern) => Some(Regex::new(pattern).context("cash_withdrawal in links.toml")?),
-        None => None,
-    };
-    let withdrawals: Vec<Cash> = lines
-        .iter()
-        .filter(|l| l.cents < 0 && cash_pattern.as_ref().is_some_and(|p| p.is_match(&l.text)))
-        .map(|l| Cash {
-            id: l.id,
-            date: l.date,
-            cents: -l.cents,
-        })
-        .collect();
-    let cash_receipts: Vec<Cash> = receipts
-        .iter()
-        .filter(|r| r.cash)
-        .map(|r| Cash {
-            id: r.id,
-            date: r.date,
-            cents: r.total_cents,
-        })
-        .collect();
-    for withdrawal in &withdrawals {
-        conn.execute(
-            "update statement set cash = 1 where id = ?1",
-            [withdrawal.id],
-        )?;
-    }
-    let (uses, uncovered_cash_cents) = pay_from_withdrawals(&withdrawals, &cash_receipts);
-    for (statement_id, receipt_id, cents) in uses {
-        conn.execute(
-            "insert into cash_use (statement_id, receipt_id, cents) values (?1, ?2, ?3)",
-            params![statement_id, receipt_id, cents],
-        )?;
-    }
-
     Ok(LinkSummary {
         automatic: automatic.len(),
         manual: manual.len(),
-        cash_withdrawals: withdrawals.len(),
-        uncovered_cash_cents,
         missing,
         unmatched_overrides,
     })
-}
-
-/// A cash withdrawal or a cash receipt; `cents` is positive for both.
-pub struct Cash {
-    pub id: i64,
-    pub date: NaiveDate,
-    pub cents: i64,
-}
-
-/// Pays each cash receipt from the oldest withdrawal that still has cash left, the way a
-/// wallet is spent. A receipt may take from several withdrawals. Returns
-/// (withdrawal, receipt, cents) for each payment, and the cents no withdrawal covered.
-pub fn pay_from_withdrawals(
-    withdrawals: &[Cash],
-    receipts: &[Cash],
-) -> (Vec<(i64, i64, i64)>, i64) {
-    let mut left: Vec<(&Cash, i64)> = withdrawals.iter().map(|w| (w, w.cents)).collect();
-    left.sort_by_key(|(w, _)| (w.date, w.id));
-    let mut receipts: Vec<&Cash> = receipts.iter().filter(|r| r.cents > 0).collect();
-    receipts.sort_by_key(|r| (r.date, r.id));
-    let mut uses = Vec::new();
-    let mut uncovered = 0;
-    for receipt in receipts {
-        let mut due = receipt.cents;
-        for (withdrawal, cash) in left.iter_mut() {
-            // A withdrawal is booked up to a few days after the cash came out of the machine.
-            let age = (receipt.date - withdrawal.date).num_days();
-            let in_time = (-MAX_BOOKING_DELAY_DAYS..=MAX_CASH_AGE_DAYS).contains(&age);
-            if due == 0 || *cash == 0 || !in_time {
-                continue;
-            }
-            let paid = due.min(*cash);
-            *cash -= paid;
-            due -= paid;
-            uses.push((withdrawal.id, receipt.id, paid));
-        }
-        uncovered += due;
-    }
-    (uses, uncovered)
 }
 
 /// A prefix that fits several receipts links none, so a typo can't link the wrong one.
@@ -405,31 +311,5 @@ mod tests {
         ];
         let links = match_receipts(&receipts, &lines, &mut HashSet::new());
         assert_eq!(links, vec![(1, 11), (2, 10)]);
-    }
-
-    fn cash(id: i64, date: NaiveDate, cents: i64) -> Cash {
-        Cash { id, date, cents }
-    }
-
-    #[test]
-    fn pays_cash_receipts_from_oldest_withdrawal_first() {
-        let nov = |d| NaiveDate::from_ymd_opt(2026, 11, d).unwrap();
-        let withdrawals = [
-            // Too old for any of the receipts.
-            cash(1, NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(), 5000),
-            cash(2, nov(2), 2000),
-            // Cash from the machine on the 10th, booked on the 11th.
-            cash(3, nov(11), 5000),
-        ];
-        let receipts = [
-            // Uses up withdrawal 2, the rest comes from withdrawal 3.
-            cash(10, nov(10), 3000),
-            cash(11, nov(12), 1500),
-        ];
-        let (uses, uncovered) = pay_from_withdrawals(&withdrawals, &receipts);
-        assert_eq!(uses, vec![(2, 10, 2000), (3, 10, 1000), (3, 11, 1500)]);
-        assert_eq!(uncovered, 0);
-        let (_, uncovered) = pay_from_withdrawals(&withdrawals, &[cash(13, nov(13), 9000)]);
-        assert_eq!(uncovered, 2000);
     }
 }

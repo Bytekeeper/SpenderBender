@@ -104,10 +104,6 @@ pub fn create_account(dirs: &Dirs, name: &str, format: &str) -> Result<()> {
     if !valid {
         bail!("Use up to 40 lowercase letters, digits, - and _ for the account name");
     }
-    // Cash receipts appear in reports as the account "cash".
-    if name == "cash" {
-        bail!("\"cash\" is reserved for cash receipts");
-    }
     if !bank_formats(dirs)?.iter().any(|f| f == format) {
         bail!("Unknown bank format \"{format}\"");
     }
@@ -296,7 +292,6 @@ mod tests {
             models: PathBuf::from("unused"),
         };
         assert!(create_account(&dirs, "../x", "dkb_new").is_err());
-        assert!(create_account(&dirs, "cash", "dkb_new").is_err());
         assert!(create_account(&dirs, "giro", "nope").is_err());
         create_account(&dirs, "giro", "dkb_new").unwrap();
         assert!(create_account(&dirs, "giro", "dkb_new").is_err());

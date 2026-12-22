@@ -1,5 +1,5 @@
-//! The settings file in the data folder, edited as text: `links.toml` says which bank lines are
-//! cash withdrawals, and corrects receipt links.
+//! The settings file in the data folder, edited as text: `links.toml` corrects which bank line
+//! a receipt belongs to.
 
 use crate::link::Overrides;
 use crate::store::{self, Dirs};
@@ -20,8 +20,7 @@ pub fn read(dirs: &Dirs) -> Result<String> {
 pub fn save(dirs: &Dirs, text: &str) -> Result<()> {
     // Browsers send line breaks as CRLF.
     let text = text.replace("\r\n", "\n");
-    let overrides: Overrides = toml::from_str(&text).context(FILE)?;
-    overrides.check().context(FILE)?;
+    toml::from_str::<Overrides>(&text).context(FILE)?;
     std::fs::create_dir_all(&dirs.data)?;
     let path = dirs.data.join(FILE);
     let tmp = path.with_extension("tmp");
@@ -46,14 +45,10 @@ mod tests {
             formats: PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../formats")),
             models: PathBuf::from("unused"),
         };
-        save(&dirs, "cash_withdrawal = \"sparkasse\"\r\n").unwrap();
-        for broken in [
-            "cash_withdrawal = \"(\"",
-            "cash_withdrawl = \"sparkasse\"",
-            "[[link",
-        ] {
+        save(&dirs, "no_link = [\"3f2a\"]\r\n").unwrap();
+        for broken in ["no_link = \"3f2a\"", "no_lnk = [\"3f2a\"]", "[[link"] {
             assert!(save(&dirs, broken).is_err(), "{broken}");
         }
-        assert_eq!(read(&dirs).unwrap(), "cash_withdrawal = \"sparkasse\"\n");
+        assert_eq!(read(&dirs).unwrap(), "no_link = [\"3f2a\"]\n");
     }
 }

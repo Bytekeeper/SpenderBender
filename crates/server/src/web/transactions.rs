@@ -35,6 +35,8 @@ struct Line {
     amount: String,
     group: String,
     receipt: Option<String>,
+    /// Name and price of what was bought.
+    items: Vec<(String, String)>,
 }
 
 /// Every bank line once, linked to its receipt.
@@ -46,7 +48,7 @@ pub async fn bank(
     respond(&server, &headers, query, false)
 }
 
-/// The bank lines and receipt items that add up to an amount of the spending page.
+/// The bank lines that add up to an amount of the spending page.
 pub async fn spending(
     State(server): State<Shared>,
     headers: HeaderMap,
@@ -117,6 +119,11 @@ fn lines_page(server: &Shared, query: &str, spending: bool) -> Result<LinesPage>
                 amount: euro(t.cents as f64 / 100.0),
                 group: t.group,
                 receipt: t.receipt,
+                items: t
+                    .items
+                    .into_iter()
+                    .map(|i| (i.name, euro(i.cents as f64 / 100.0)))
+                    .collect(),
             })
             .collect(),
         sum: euro(sum as f64 / 100.0),

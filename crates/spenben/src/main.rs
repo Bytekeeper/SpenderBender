@@ -81,10 +81,10 @@ impl From<DirArgs> for Dirs {
 struct SpendingArgs {
     #[command(flatten)]
     dirs: DirArgs,
-    /// Group mapping file, with [parties] and [items]; default is the sorting done in the browser
+    /// Group mapping file, with [parties]; default is the sorting done in the browser
     #[arg(short, long)]
     groups: Option<PathBuf>,
-    /// Only these accounts (repeatable); cash receipts are in the account "cash"
+    /// Only these accounts (repeatable)
     #[arg(short, long)]
     account: Vec<String>,
     /// First day, YYYY-MM-DD
@@ -200,13 +200,6 @@ fn print_rebuilt(rebuilt: &store::Rebuilt) {
         "Receipts linked to bank lines: {} automatically, {} by links.toml",
         links.automatic, links.manual
     );
-    println!("Cash withdrawals: {}", links.cash_withdrawals);
-    if links.uncovered_cash_cents != 0 {
-        println!(
-            "Cash receipts no withdrawal paid for: {:.2}",
-            links.uncovered_cash_cents as f64 / 100.0
-        );
-    }
     for problem in &links.unmatched_overrides {
         eprintln!("links.toml: {problem}");
     }
@@ -227,12 +220,6 @@ fn print_rebuilt(rebuilt: &store::Rebuilt) {
 fn write_report(result: Aggregate, output: Option<PathBuf>) -> Result<()> {
     for party in &result.parties_without_group {
         eprintln!("No group mapping found for '{party}'");
-    }
-    if !result.items_without_group.is_empty() {
-        eprintln!("Receipt items without a group in [items], counted in their shop's group:");
-        for name in &result.items_without_group {
-            eprintln!("  {name}");
-        }
     }
     println!(
         "Summary of spending and revenue from {} to {} ({} days)",

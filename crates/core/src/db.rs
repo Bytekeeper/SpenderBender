@@ -41,8 +41,7 @@ create table if not exists statement (
     party2 text not null,
     description text not null,
     cents integer not null,
-    iban text not null,                 -- the other side's account, or empty
-    cash integer not null default 0     -- 1 for a cash withdrawal
+    iban text not null                  -- the other side's account, or empty
 );
 create table if not exists own_iban (
     iban text primary key,
@@ -53,57 +52,10 @@ create table if not exists link (
     statement_id integer not null unique references statement(id) on delete cascade,
     manual integer not null             -- 1 if set in links.toml
 );
--- How much of a cash withdrawal paid for a cash receipt.
-create table if not exists cash_use (
-    statement_id integer not null references statement(id) on delete cascade,
-    receipt_id integer not null references receipt(id) on delete cascade,
-    cents integer not null,
-    primary key (statement_id, receipt_id)
-);
--- The bank lines, with receipts in place of the lines they explain, so nothing counts twice:
--- a card payment with a readable receipt becomes its items, and a cash withdrawal becomes
--- the cash receipts it paid plus the rest, spent without a receipt or still in the wallet.
--- Receipts whose items don't add up count with their bank line or total instead, which still
--- names the receipt. transfer_to is the other account of a transfer between own accounts,
--- bank_text the description of the bank line also where name is an item.
-create view if not exists spending as
-with card_linked as (
-    select l.statement_id, r.id as receipt_id, r.status
-    from link l join receipt r on r.id = l.receipt_id
-)
-select s.date, s.account, s.party1, s.party2, s.description as name, s.cents, c.receipt_id,
-       (select o.account from own_iban o where o.iban = s.iban and o.account != s.account)
-           as transfer_to,
-       s.description as bank_text
-from statement s left join card_linked c on c.statement_id = s.id
-where s.cash = 0 and (c.status is null or c.status != 'ok')
-union all
-select s.date, s.account, s.party1, s.party2, i.name, -i.cents, c.receipt_id, null, s.description
-from card_linked c
-join statement s on s.id = c.statement_id
-join item i on i.receipt_id = c.receipt_id
-where c.status = 'ok'
-union all
-select * from (
-    select s.date, s.account, s.party1, s.party2, 'Cash without receipt' as name,
-           s.cents + coalesce(sum(u.cents), 0) as cents, null as receipt_id, null,
-           s.description
-    from statement s left join cash_use u on u.statement_id = s.id
-    where s.cash = 1
-    group by s.id
-) where cents != 0
-union all
-select r.date, 'cash', '', r.shop, i.name, -i.cents, r.id, null, ''
-from receipt r join item i on i.receipt_id = r.id
-where r.payment = 'cash' and r.status = 'ok' and r.retaken = 0
-union all
-select r.date, 'cash', '', r.shop, r.shop, -r.total_cents, r.id, null, ''
-from receipt r
-where r.payment = 'cash' and r.status = 'unbalanced' and r.retaken = 0;
 ";
 
 /// Raise it with every change to SCHEMA; older databases are then rebuilt from the data folder.
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 /// Opens the database, or `None` if it was made for another SCHEMA and must be rebuilt.
 pub fn open(path: &Path) -> Result<Option<Connection>> {

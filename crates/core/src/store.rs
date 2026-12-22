@@ -87,7 +87,7 @@ pub(crate) fn link_all(
     } else {
         Default::default()
     };
-    conn.execute_batch("delete from link; delete from cash_use; update statement set cash = 0;")?;
+    conn.execute_batch("delete from link;")?;
     link::link_all(conn, formats, &overrides)
 }
 
@@ -171,6 +171,7 @@ pub fn file_name(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::report;
 
     #[test]
     fn rebuilds_from_data_folder() {
@@ -238,45 +239,15 @@ mod tests {
             );
             assert_eq!(count(&conn, "select count(*) from statement"), 3);
             assert_eq!(count(&conn, "select sum(cents) from statement"), -85208);
-            // The Aldi card payment becomes its two items, the withdrawal becomes the cash
-            // receipt's item and the rest; the total stays the same.
             assert_eq!(count(&conn, "select count(*) from link"), 1);
-            assert_eq!(count(&conn, "select count(*) from cash_use"), 1);
-            assert_eq!(count(&conn, "select count(*) from spending"), 5);
-            assert_eq!(count(&conn, "select sum(cents) from spending"), -85208);
-            assert_eq!(
-                count(
-                    &conn,
-                    "select cents from spending where name = 'Cash without receipt'"
-                ),
-                -4700
-            );
+            // Only the bank lines count. The card receipt adds its items to its line, the cash
+            // receipt stays out.
+            let (accounts, lines) =
+                report::spending_lines(&dirs, &report::Filter::default(), None).unwrap();
+            assert_eq!(accounts, ["giro"]);
+            let lines: Vec<_> = lines.iter().map(|l| (l.cents, l.items.len())).collect();
+            assert_eq!(lines, [(-80000, 0), (-5000, 0), (-208, 2)]);
         }
-    }
-
-    /// A receipt that doesn't add up leaves its bank line in place, which must still lead to it.
-    #[test]
-    fn bank_line_names_its_unbalanced_receipt() {
-        let conn = Connection::open_in_memory().unwrap();
-        db::recreate(&conn).unwrap();
-        conn.execute_batch(
-            "insert into receipt (id, photo, status, text_source, payment, total_cents)
-                 values (7, 'a.jpg', 'unbalanced', 'ocr', 'card', 300);
-             insert into item values (7, 0, null, 'Pfand', 100);
-             insert into statement values (1, 'giro', 'a.csv', '2026-11-24', 'Me', 'ALDI', 'Einkauf', -300, '', 0);
-             insert into statement values (2, 'giro', 'a.csv', '2026-11-25', 'Me', 'Landlord', 'Miete', -900, '', 0);
-             insert into link values (7, 1, 0);",
-        )
-        .unwrap();
-        let mut stmt = conn
-            .prepare("select cents, receipt_id from spending order by date")
-            .unwrap();
-        let lines: Vec<(i64, Option<i64>)> = stmt
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
-        assert_eq!(lines, [(-300, Some(7)), (-900, None)]);
     }
 
     /// A database from an older program version lacks columns; it is rebuilt from the files.

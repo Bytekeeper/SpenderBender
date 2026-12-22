@@ -7,12 +7,10 @@
 
 <h2>Links</h2>
 <form class="pure-form pure-form-stacked" method="post" action="/settings">
-  <p><code>cash_withdrawal</code> finds cash withdrawals in bank lines; cash receipts are paid
-  from them. <code>no_link</code> lists receipts without a bank line, e.g. paid with a card whose
+  <p><code>no_link</code> lists receipts without a bank line, e.g. paid with a card whose
   account isn't imported; <code>[[link]]</code> links a receipt to a bank line by hand. A receipt
   is named by the start of its ID, shown on its page.</p>
-<pre>cash_withdrawal = "sparkasse|bargeld"
-no_link = ["3f2a9c01"]
+<pre>no_link = ["3f2a9c01"]
 
 [[link]]
 receipt = "a81c44d0"

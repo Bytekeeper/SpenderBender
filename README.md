@@ -181,20 +181,14 @@ On first start, scan the QR code from the **Phone** page, or enter the URL, toke
 later, that names the shop. If the bank names a shop differently, add a `bank` regex to its
 format in `formats/receipts/`.
 
-Cash receipts are paid from cash withdrawals: each from the oldest withdrawal, at most 60 days
-old, that still has cash left. `data/links.toml` says which bank lines are withdrawals.
-
-The view `spending` has every bank line once, but with receipts in place of the lines they
-explain: a card payment becomes the receipt's items, and a cash withdrawal becomes the items
-of the cash receipts it paid plus a "Cash without receipt" row for the rest.
+Only bank lines count as spending. A linked receipt shows what was bought, below its bank line;
+a receipt without a bank line, such as a cash receipt, only appears under **Receipts**. A cash
+withdrawal counts as spending on the day it is booked.
 
 `rebuild` lists card receipts it could not link. Fix them in `data/links.toml`; a receipt is
 named by the start of its photo file name:
 
 ```toml
-# Bank lines that are cash withdrawals, searched in the parties and description.
-cash_withdrawal = '(?i)\b(KSK|VB|Kreissparkasse|Volksbank|Sparkasse|Landesbank)\b.*Debitkartenumsatz'
-
 # Receipts without a bank line, e.g. paid with a card whose statements aren't imported.
 no_link = ["b6bc3f6bb8bd"]
 
@@ -211,17 +205,5 @@ cents = -2973
 spenben spending -g my_groups.toml --from 2026-01-01 -o spending.xlsx
 ```
 
-Like `report`, but over all imported accounts and with receipt items in place of the bank
-lines they explain. Without `-g`, groups come from the **Groups** page. With a group file, only
-its lines count. Items without a match in the `[items]` section of the group file count in
-their shop's group, so food from a supermarket stays "Lebensmittel" without any lines; only
-the other things bought there need one. In both sections, the first matching line wins.
-
-```toml
-[items]
-"pfand" = "Pfand"
-"toilettenpapier|topa|zahnpasta" = "Drogerie"
-```
-
-`spenben spending` lists the items without a group, to help write these lines. With
-`-a <account>`, add `-a cash` to keep the cash receipts.
+Like `report`, but over all imported accounts. Without `-g`, groups come from the **Groups** page.
+With a group file, only its lines count, and the first matching line wins.
