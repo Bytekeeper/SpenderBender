@@ -22,6 +22,8 @@ const MINUS_CHANCE: f32 = 0.05;
 /// A digit the model gave at least this chance in place of the one it read, e.g. "9" for "3".
 const DIGIT_CHANCE: f32 = 0.05;
 const REC_HEIGHT: usize = 48;
+/// Lines this much taller than the others are double-height print, not just tilted.
+const DOUBLE_HEIGHT: f32 = 1.8;
 const REC_MIN_WIDTH: usize = 320;
 
 pub struct Ocr {
@@ -117,6 +119,7 @@ impl Ocr {
             .unzip();
         let (regions, tilts) = split_stacked_lines(regions, tilts);
         let (regions, tilts) = join_split_prices(regions, tilts, straight.width());
+        let line = median_height(&regions) as f32;
         // Recognition takes most of the time, and the text boxes are independent.
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
         let chunk_size = regions.len().div_ceil(threads).max(1);
@@ -128,9 +131,13 @@ impl Ocr {
                         chunk
                             .iter()
                             .map(|&(x0, y0, x1, y1)| {
+                                // Double-height letters are no wider than others. Scaled to
+                                // the model's height they get so narrow that it skips some.
+                                let tall = (y1 - y0) as f32 / line >= DOUBLE_HEIGHT;
                                 self.recognize(
                                     &imageops::crop_imm(&straight, x0, y0, x1 - x0, y1 - y0)
                                         .to_image(),
+                                    if tall { 2.0 } else { 1.0 },
                                 )
                             })
                             .collect::<Result<Vec<_>>>()
@@ -300,9 +307,10 @@ impl Ocr {
     /// CRNN recognition with greedy CTC decoding. Also returns alternative texts: with a minus
     /// added where the model gave one at least MINUS_CHANCE, if the text has none, and with
     /// one digit replaced where the model gave another digit at least DIGIT_CHANCE.
-    fn recognize(&self, crop: &RgbImage) -> Result<(String, Vec<String>)> {
-        let w =
-            ((REC_HEIGHT as f32 * crop.width() as f32 / crop.height() as f32).ceil() as u32).max(1);
+    /// `stretch` widens the crop.
+    fn recognize(&self, crop: &RgbImage, stretch: f32) -> Result<(String, Vec<String>)> {
+        let aspect = stretch * crop.width() as f32 / crop.height() as f32;
+        let w = ((REC_HEIGHT as f32 * aspect).ceil() as u32).max(1);
         let resized = imageops::resize(crop, w, REC_HEIGHT as u32, FilterType::Triangle);
         let width = (w as usize).max(REC_MIN_WIDTH);
         let input =
@@ -393,15 +401,21 @@ fn text_angle(boxes: &[Corners]) -> f32 {
 /// A text box as left, top, right and bottom edge.
 type Region = (u32, u32, u32, u32);
 
+/// The height of a normal line; 0 without any.
+fn median_height(regions: &[Region]) -> u32 {
+    let mut heights: Vec<u32> = regions.iter().map(|r| r.3 - r.1).collect();
+    heights.sort();
+    heights.get(heights.len() / 2).copied().unwrap_or(0)
+}
+
 /// Detection merges short lines lying above each other into one tall box, e.g. a column of
 /// prices at a bend of the paper. Such narrow boxes are cut into line-high slices. Wide boxes
 /// are tall when a long line is tilted, and stay whole.
 fn split_stacked_lines(regions: Vec<Region>, tilts: Vec<f32>) -> (Vec<Region>, Vec<f32>) {
-    let mut heights: Vec<u32> = regions.iter().map(|r| r.3 - r.1).collect();
-    heights.sort();
-    let Some(&line) = heights.get(heights.len() / 2) else {
+    let line = median_height(&regions);
+    if regions.is_empty() {
         return (regions, tilts);
-    };
+    }
     let mut boxes = (Vec::new(), Vec::new());
     for (r, tilt) in regions.into_iter().zip(tilts) {
         let narrow = r.2 - r.0 < 4 * line;
@@ -422,11 +436,10 @@ fn split_stacked_lines(regions: Vec<Region>, tilts: Vec<f32>) -> (Vec<Region>, V
 /// side on one line, in the right half where prices are, are read as one. Each box joins at
 /// most once, so a joined box can't grow over neighboring lines.
 fn join_split_prices(regions: Vec<Region>, tilts: Vec<f32>, width: u32) -> (Vec<Region>, Vec<f32>) {
-    let mut heights: Vec<u32> = regions.iter().map(|r| r.3 - r.1).collect();
-    heights.sort();
-    let Some(&line) = heights.get(heights.len() / 2) else {
+    let line = median_height(&regions);
+    if regions.is_empty() {
         return (regions, tilts);
-    };
+    }
     let small = |r: &Region| r.0 > width / 2 && r.2 - r.0 < 2 * line;
     let mut order: Vec<usize> = (0..regions.len()).collect();
     order.sort_by_key(|&i| regions[i].0);
