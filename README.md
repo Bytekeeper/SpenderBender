@@ -139,6 +139,7 @@ anything there. Set these variables, or put them into `.env` in `deploy/home`:
 | Variable | |
 | --- | --- |
 | `PAPERLESS_URL` | e.g. `https://paperless.example.com`; without it, nothing is read |
+| `PAPERLESS_INTERNAL_URL` | where to fetch from, if not from `PAPERLESS_URL`, e.g. `http://192.168.1.10:8000`; links still use `PAPERLESS_URL` |
 | `PAPERLESS_TOKEN` | the API token of a Paperless user |
 | `PAPERLESS_TAG` | only documents with this tag are read; `spending` if not set |
 | `PAPERLESS_FROM` | leaves out documents before this day, e.g. `2026-01-01` |

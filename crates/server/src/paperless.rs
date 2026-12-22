@@ -1,6 +1,7 @@
 //! Reads the invoices from Paperless. It only ever sends GET requests.
 
 use anyhow::{bail, Context, Result};
+use axum::http::Uri;
 use chrono::NaiveDate;
 use serde::Deserialize;
 use spenben_core::invoices::{self, Document};
@@ -13,8 +14,10 @@ const FETCH_EVERY: Duration = Duration::from_secs(3600);
 
 #[derive(Clone)]
 pub struct Paperless {
-    /// Without a slash at the end.
-    pub url: String,
+    /// The public address, for links. Without a slash at the end, like the next one.
+    url: String,
+    /// Where to fetch from, if the server reaches Paperless another way.
+    internal_url: Option<String>,
     token: String,
     /// Only documents with this tag are read.
     pub tag: String,
@@ -40,21 +43,31 @@ struct PaperlessDocument {
 impl Paperless {
     /// `None` if no address is set.
     pub fn from_env() -> Result<Option<Paperless>> {
+        Self::from_vars(|name| std::env::var(name).ok())
+    }
+
+    fn from_vars(vars: impl Fn(&str) -> Option<String>) -> Result<Option<Paperless>> {
         // Docker Compose passes unset variables on as empty ones.
         let var = |name: &str| {
-            std::env::var(name)
-                .ok()
+            vars(name)
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty())
         };
-        let Some(url) = var("PAPERLESS_URL") else {
+        let address = |name: &str| -> Result<Option<String>> {
+            let Some(url) = var(name) else {
+                return Ok(None);
+            };
+            if !url.starts_with("https://") && !url.starts_with("http://") {
+                bail!("{name} must start with https:// or http://");
+            }
+            Ok(Some(url.trim_end_matches('/').to_string()))
+        };
+        let Some(url) = address("PAPERLESS_URL")? else {
             return Ok(None);
         };
-        if !url.starts_with("https://") && !url.starts_with("http://") {
-            bail!("PAPERLESS_URL must start with https:// or http://");
-        }
         Ok(Some(Paperless {
-            url: url.trim_end_matches('/').to_string(),
+            url,
+            internal_url: address("PAPERLESS_INTERNAL_URL")?,
             token: var("PAPERLESS_TOKEN").context("PAPERLESS_URL also needs PAPERLESS_TOKEN")?,
             tag: var("PAPERLESS_TAG").unwrap_or_else(|| "spending".into()),
             from: var("PAPERLESS_FROM")
@@ -75,10 +88,11 @@ impl Paperless {
             .max_redirects(0)
             .build()
             .into();
+        let fetch_url = self.internal_url.as_ref().unwrap_or(&self.url);
         let mut documents = Vec::new();
         for page in 1.. {
             let mut request = agent
-                .get(format!("{}/api/documents/", self.url))
+                .get(format!("{fetch_url}/api/documents/"))
                 .header("Authorization", format!("Token {}", self.token))
                 .header("Accept", "application/json")
                 .query("tags__name__iexact", &self.tag)
@@ -86,6 +100,12 @@ impl Paperless {
                 .query("ordering", "id")
                 .query("page_size", PAGE_SIZE.to_string())
                 .query("page", page.to_string());
+            if self.internal_url.is_some() {
+                // Paperless refuses names it isn't set up for, so it gets its public one.
+                let public: Uri = self.url.parse().context("PAPERLESS_URL")?;
+                let name = public.authority().context("PAPERLESS_URL has no name")?;
+                request = request.header("Host", name.as_str());
+            }
             if let Some(from) = self.from {
                 request = request.query("created__date__gte", from.to_string());
             }
@@ -148,6 +168,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let paperless = Paperless {
             url: format!("http://{}", listener.local_addr().unwrap()),
+            internal_url: None,
             token: "secret".into(),
             tag: "spending".into(),
             from: NaiveDate::from_ymd_opt(2026, 1, 1),
@@ -211,6 +232,42 @@ mod tests {
         }
         assert!(asked[0].contains("Token secret"));
         assert!(asked[1].contains("&page=2&"));
+    }
+
+    #[test]
+    fn fetches_from_the_internal_address_under_the_public_name() {
+        let (mut paperless, asked) = answer(vec![ok(r#"{"next": null, "results": []}"#)]);
+        paperless.internal_url = Some(paperless.url);
+        paperless.url = "https://paperless.example.com:8443".into();
+        paperless.documents().unwrap();
+        let asked = asked.join().unwrap().remove(0).to_lowercase();
+        let hosts: Vec<_> = asked.lines().filter(|l| l.starts_with("host:")).collect();
+        assert_eq!(hosts, ["host: paperless.example.com:8443"]);
+        assert_eq!(
+            paperless.document_link(7),
+            "https://paperless.example.com:8443/documents/7"
+        );
+    }
+
+    #[test]
+    fn an_empty_internal_address_is_none() {
+        let read = |internal: Option<&str>| {
+            let vars = |name: &str| match name {
+                "PAPERLESS_URL" => Some("https://paperless.example.com/".to_string()),
+                "PAPERLESS_TOKEN" => Some("secret".into()),
+                "PAPERLESS_INTERNAL_URL" => internal.map(String::from),
+                _ => None,
+            };
+            Ok::<_, anyhow::Error>(Paperless::from_vars(vars)?.unwrap().internal_url)
+        };
+        assert_eq!(read(None).unwrap(), None);
+        assert_eq!(read(Some("")).unwrap(), None);
+        assert_eq!(read(Some(" ")).unwrap(), None);
+        assert_eq!(
+            read(Some("http://paperless:8000/")).unwrap().as_deref(),
+            Some("http://paperless:8000")
+        );
+        assert!(read(Some("paperless:8000")).is_err());
     }
 
     #[test]

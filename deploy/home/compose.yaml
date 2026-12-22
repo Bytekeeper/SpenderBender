@@ -17,6 +17,7 @@ services:
       # Plain HTTP is enough by default: the SSH tunnel encrypts it on the way to Caddy.
       SPENBEN_HTTP: ${SPENBEN_HTTP:-true}
       PAPERLESS_URL: ${PAPERLESS_URL:-}
+      PAPERLESS_INTERNAL_URL: ${PAPERLESS_INTERNAL_URL:-}
       PAPERLESS_TOKEN: ${PAPERLESS_TOKEN:-}
       PAPERLESS_TAG: ${PAPERLESS_TAG:-}
       PAPERLESS_FROM: ${PAPERLESS_FROM:-}
