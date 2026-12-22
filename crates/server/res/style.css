@@ -91,3 +91,17 @@ pre { background: var(--hover); padding: 0.5em; overflow-x: auto; }
 .sort { display: inline-flex; gap: 0.5em; align-items: center; }
 .sorted { margin-top: 1.5em; }
 .sorted > summary { font-size: 1.3em; font-weight: bold; cursor: pointer; }
+@media (max-width: 640px) {
+  .payees { width: 100%; }
+  .payees thead { display: none; }
+  .payees tr { display: grid; grid-template-columns: 1fr auto auto; align-items: baseline; }
+  .payees .pure-table td { padding: 0.6em 0.8em 0; border: 0; overflow-wrap: anywhere; }
+  .payees .pure-table td:last-child { grid-column: 1 / -1; padding: 0.5em 0.8em 0.8em; }
+  .payees tr + tr { border-top: 1px solid var(--line); }
+  .payees td:nth-child(2)::after { content: " ×"; }
+  .payees .sort { display: flex; flex-wrap: wrap; }
+  .payees .sort input[type=text] { flex: 1; min-width: 0; margin: 0; }
+  .payees .sort button { margin: 0; }
+  .payees .sort .note { width: 100%; }
+  .payees .sort + .sort { margin-top: 0.5em; }
+}
