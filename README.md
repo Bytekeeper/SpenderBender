@@ -59,7 +59,7 @@ data/receipts/<sha256>.jpg               photo
 data/receipts/<sha256>.txt               hand-corrected text, wins over OCR
 data/statements/<account>/account.toml   format = "dkb_new"
 data/statements/<account>/*.csv          bank exports, overlaps are counted once
-data/paperless.json                      copy of the tagged documents in Paperless
+data/paperless.json                      copy of the invoices in Paperless
 ```
 
 ```sh
@@ -141,11 +141,12 @@ anything there. Set these variables, or put them into `.env` in `deploy/home`:
 | `PAPERLESS_URL` | e.g. `https://paperless.example.com`; without it, nothing is read |
 | `PAPERLESS_INTERNAL_URL` | where to fetch from, if not from `PAPERLESS_URL`, e.g. `http://192.168.1.10:8000`; links still use `PAPERLESS_URL` |
 | `PAPERLESS_TOKEN` | the API token of a Paperless user |
-| `PAPERLESS_TAG` | only documents with this tag are read; `spending` if not set |
+| `PAPERLESS_TAG` | reads only documents with this tag, instead of all that the user may see |
 | `PAPERLESS_FROM` | leaves out documents before this day, e.g. `2026-01-01` |
 
-Use a separate Paperless user who may only view documents and tags. A workflow in Paperless can let it
-view each document that gets the tag. Documents without an owner are visible to every user.
+Use a separate Paperless user who may only view documents, and share only the invoices with it. A
+workflow in Paperless can do that for each document of a type. Documents without an owner are visible
+to every user.
 
 The server reads the documents when it starts and then every hour. Their number, title, date and text
 are kept in `data/paperless.json`, not the files themselves.

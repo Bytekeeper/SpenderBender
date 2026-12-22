@@ -8,9 +8,9 @@
 {% if let Some(message) = message %}<p class="message">{{ message }}</p>{% endif %}
 {% if let Some(error) = error %}<p class="error">{{ error }}</p>{% endif %}
 
-{% if let Some(tag) = tag %}
+{% if connected %}
 <form method="post" action="/invoices/fetch">
-  <p>Documents tagged <b>{{ tag }}</b> in Paperless, read every hour.
+  <p>{% if let Some(tag) = tag %}Documents tagged <b>{{ tag }}</b> in Paperless{% else %}All documents that Paperless shows to this server{% endif %}, read every hour.
   <button class="pure-button" type="submit">Read now</button></p>
 </form>
 {% else %}

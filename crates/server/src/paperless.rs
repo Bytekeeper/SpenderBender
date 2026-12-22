@@ -19,8 +19,8 @@ pub struct Paperless {
     /// Where to fetch from, if the server reaches Paperless another way.
     internal_url: Option<String>,
     token: String,
-    /// Only documents with this tag are read.
-    pub tag: String,
+    /// Reads only documents with this tag; without one, all that the user may see.
+    pub tag: Option<String>,
     /// Only documents from this day on.
     from: Option<NaiveDate>,
 }
@@ -69,7 +69,7 @@ impl Paperless {
             url,
             internal_url: address("PAPERLESS_INTERNAL_URL")?,
             token: var("PAPERLESS_TOKEN").context("PAPERLESS_URL also needs PAPERLESS_TOKEN")?,
-            tag: var("PAPERLESS_TAG").unwrap_or_else(|| "spending".into()),
+            tag: var("PAPERLESS_TAG"),
             from: var("PAPERLESS_FROM")
                 .map(|day| day.parse().context("PAPERLESS_FROM must be YYYY-MM-DD"))
                 .transpose()?,
@@ -95,11 +95,13 @@ impl Paperless {
                 .get(format!("{fetch_url}/api/documents/"))
                 .header("Authorization", format!("Token {}", self.token))
                 .header("Accept", "application/json")
-                .query("tags__name__iexact", &self.tag)
                 .query("fields", "id,title,created,content")
                 .query("ordering", "id")
                 .query("page_size", PAGE_SIZE.to_string())
                 .query("page", page.to_string());
+            if let Some(tag) = &self.tag {
+                request = request.query("tags__name__iexact", tag);
+            }
             if self.internal_url.is_some() {
                 // Paperless refuses names it isn't set up for, so it gets its public one.
                 let public: Uri = self.url.parse().context("PAPERLESS_URL")?;
@@ -149,7 +151,7 @@ impl Paperless {
     pub fn keep_fetching(&self, dirs: &Dirs) {
         loop {
             match self.fetch(dirs) {
-                Ok(count) => println!("Paperless: {count} documents tagged '{}'", self.tag),
+                Ok(count) => println!("Paperless: {count} documents"),
                 Err(e) => eprintln!("Paperless: {e:#}"),
             }
             std::thread::sleep(FETCH_EVERY);
@@ -170,7 +172,7 @@ mod tests {
             url: format!("http://{}", listener.local_addr().unwrap()),
             internal_url: None,
             token: "secret".into(),
-            tag: "spending".into(),
+            tag: Some("spending".into()),
             from: NaiveDate::from_ymd_opt(2026, 1, 1),
         };
         let asked = std::thread::spawn(move || {
@@ -247,6 +249,14 @@ mod tests {
             paperless.document_link(7),
             "https://paperless.example.com:8443/documents/7"
         );
+    }
+
+    #[test]
+    fn asks_for_all_documents_without_a_tag() {
+        let (mut paperless, asked) = answer(vec![ok(r#"{"next": null, "results": []}"#)]);
+        paperless.tag = None;
+        paperless.documents().unwrap();
+        assert!(!asked.join().unwrap()[0].contains("tags"));
     }
 
     #[test]

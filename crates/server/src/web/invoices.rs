@@ -14,7 +14,9 @@ use spenben_core::invoices::{self, Invoice, Kind, Payment};
 #[derive(Template)]
 #[template(path = "invoices.html")]
 struct InvoicesPage {
-    /// The tag that marks invoices; `None` if Paperless isn't set up.
+    /// Paperless is set up.
+    connected: bool,
+    /// The tag that marks invoices, if there is one.
     tag: Option<String>,
     to_confirm: Vec<InvoiceView>,
     without_payment: Vec<InvoiceView>,
@@ -135,7 +137,8 @@ fn render(server: &Shared, done: Result<Option<String>>) -> Response {
     super::page(
         status,
         InvoicesPage {
-            tag: server.paperless.as_ref().map(|p| p.tag.clone()),
+            connected: server.paperless.is_some(),
+            tag: server.paperless.as_ref().and_then(|p| p.tag.clone()),
             to_confirm: views(&|i| !i.candidates.is_empty()),
             without_payment: views(&|i| i.candidates.is_empty() && i.paid_by.is_none()),
             paid: views(&|i| i.paid_by.is_some()),
