@@ -2,7 +2,7 @@
 //! learned from them, or from a TOML file given to the command-line reports.
 
 use crate::import::{import, ImportConfig, Record};
-use crate::invoices::{self, AtLine, Payment};
+use crate::invoices::{self, LineInvoices, Payment};
 use crate::learn::{alike_key, payment_key, Example, Learner, Words};
 use crate::receipts::Item;
 use crate::sorting::{self, GroupType, Sorting};
@@ -611,8 +611,8 @@ pub struct Line {
     pub receipt: Option<String>,
     /// What was bought, if the receipt's items add up to its total.
     pub items: Vec<Item>,
-    /// The invoice this line paid, or may have paid.
-    pub invoice: Option<AtLine>,
+    /// The invoices this line paid, or one it may have paid.
+    pub invoices: LineInvoices,
 }
 
 /// The bank accounts to choose from, and the bank lines as the bank listed them, by date.
@@ -654,7 +654,7 @@ fn line(
     line: &DbLine<'_>,
     group: String,
     items: &mut HashMap<String, Vec<Item>>,
-    invoices: &mut HashMap<Payment, Vec<AtLine>>,
+    invoices: &mut HashMap<Payment, Vec<LineInvoices>>,
 ) -> Line {
     let record = &line.record;
     let payment = Payment {
@@ -664,7 +664,10 @@ fn line(
         payee: party(record).to_string(),
     };
     Line {
-        invoice: invoices.get_mut(&payment).and_then(Vec::pop),
+        invoices: invoices
+            .get_mut(&payment)
+            .and_then(Vec::pop)
+            .unwrap_or_default(),
         date: payment.date,
         account: payment.account,
         party: payment.payee,

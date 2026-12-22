@@ -18,6 +18,8 @@ const MAX_DAYS_APART: i64 = 14;
 /// A forgotten invoice is paid after one or more reminders.
 const MAX_DAYS_LATE: i64 = 120;
 const MAX_FEE_CENTS: i64 = 1500;
+/// Shops with many payments would otherwise flood the page.
+const MAX_LARGER_PAYMENTS: usize = 3;
 /// Parts of words count too, such as in "Rechnungsbetrag".
 const TOTAL_WORDS: [&str; 5] = ["gesamt", "summe", "total", "betrag", "zu zahlen"];
 /// These come after vouchers and advance payments, so they beat a larger total.
@@ -118,20 +120,25 @@ pub struct Invoice {
 
 /// All invoices, newest first.
 pub fn list(dirs: &Dirs) -> Result<Vec<Invoice>> {
+    Ok(matched(dirs)?.0)
+}
+
+/// All invoices, newest first, and the bank lines with what the invoices leave of them.
+fn matched(dirs: &Dirs) -> Result<(Vec<Invoice>, Bank)> {
     let mut answers = answers(dirs)?;
     let mut bank = store::read(dirs, Bank::load)?;
-    // A payment pays one invoice. Of two equal ones, the other stays open.
-    for paid_by in answers.paid_by.values() {
-        bank.take(paid_by);
-    }
     let mut invoices: Vec<Invoice> = Vec::new();
     let mut refused_payments: Vec<Vec<Payment>> = Vec::new();
     for document in documents(dirs)? {
         let id = document.id.to_string();
         let refused = answers.not_paid_by.remove(&id).unwrap_or_default();
+        let paid_by = answers.paid_by.remove(&id);
+        if let Some(payment) = &paid_by {
+            bank.take(payment, &document);
+        }
         invoices.push(Invoice {
             total: totals(&document.text).main,
-            paid_by: answers.paid_by.remove(&id),
+            paid_by,
             automatic: false,
             candidates: Vec::new(),
             refused: refused.len(),
@@ -141,7 +148,7 @@ pub fn list(dirs: &Dirs) -> Result<Vec<Invoice>> {
     }
     // The clear cases first, so that nobody is asked about their payments.
     for (i, payment) in clear_cases(&bank, &invoices, &refused_payments) {
-        bank.take(&payment);
+        bank.take(&payment, &invoices[i].document);
         invoices[i].paid_by = Some(payment);
         invoices[i].automatic = true;
     }
@@ -151,7 +158,7 @@ pub fn list(dirs: &Dirs) -> Result<Vec<Invoice>> {
         }
     }
     invoices.sort_by_key(|i| std::cmp::Reverse((i.document.date, i.document.id)));
-    Ok(invoices)
+    Ok((invoices, bank))
 }
 
 /// The open invoices with a single payment of the same amount and payee, which fits no other
@@ -186,32 +193,57 @@ pub struct AtLine {
     pub title: String,
     /// The line paid it; otherwise that is only a suggestion.
     pub paid: bool,
-    /// What was paid on top of the total.
-    pub fee: Option<i64>,
 }
 
-/// The invoices by the payment they have or may have, paid ones last. Equal payments have
-/// one invoice each.
-pub(crate) fn by_payment(dirs: &Dirs) -> Result<HashMap<Payment, Vec<AtLine>>> {
-    let mut found: HashMap<Payment, Vec<AtLine>> = HashMap::new();
-    let mut invoices = list(dirs)?;
-    invoices.sort_by_key(|i| i.paid_by.is_some());
-    for invoice in invoices {
-        let paid = invoice.paid_by.is_some();
-        let totals = totals(&invoice.document.text);
-        let candidates = invoice.candidates.into_iter().map(|c| c.payment);
-        for payment in invoice.paid_by.into_iter().chain(candidates) {
-            let fee = invoice
-                .total
-                .map(|total| -payment.cents - total)
-                .filter(|&fee| fee > 0 && !totals.all.contains(&-payment.cents));
-            found.entry(payment).or_default().push(AtLine {
-                id: invoice.document.id,
-                title: invoice.document.title.clone(),
-                paid,
-                fee,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rest {
+    /// Paid on top of a single invoice after its date.
+    Fee(i64),
+    WithoutInvoice(i64),
+}
+
+/// What is known about the invoices of a bank line.
+#[derive(Default)]
+pub struct LineInvoices {
+    pub invoices: Vec<AtLine>,
+    /// What the invoices leave of the payment.
+    pub rest: Option<Rest>,
+}
+
+/// The invoices of each bank line; equal payments have one entry each.
+pub(crate) fn by_payment(dirs: &Dirs) -> Result<HashMap<Payment, Vec<LineInvoices>>> {
+    let (invoices, bank) = matched(dirs)?;
+    let mut suggested: HashMap<&Payment, Vec<&Invoice>> = HashMap::new();
+    for invoice in &invoices {
+        for candidate in &invoice.candidates {
+            // A larger payment is too vague to show at every line it could be.
+            if !matches!(candidate.kind, Kind::Part { .. }) {
+                let found = suggested.entry(&candidate.payment).or_default();
+                found.push(invoice);
+            }
+        }
+    }
+    let mut found: HashMap<Payment, Vec<LineInvoices>> = HashMap::new();
+    for line in &bank.lines {
+        let mut at_line = LineInvoices::default();
+        let paid = |i: &&Invoice| line.invoices.contains(&i.document.id);
+        let paid: Vec<&Invoice> = invoices.iter().filter(paid).collect();
+        let suggestion = suggested.get_mut(&line.payment).filter(|_| paid.is_empty());
+        let shown = paid.iter().copied().chain(suggestion.and_then(Vec::pop));
+        at_line.invoices.extend(shown.map(|i| AtLine {
+            id: i.document.id,
+            title: i.document.title.clone(),
+            paid: i.paid_by.is_some(),
+        }));
+        if !paid.is_empty() && line.open > 0 {
+            let late = paid.len() == 1 && line.payment.date >= paid[0].document.date;
+            at_line.rest = Some(if late && line.open <= MAX_FEE_CENTS {
+                Rest::Fee(line.open)
+            } else {
+                Rest::WithoutInvoice(line.open)
             });
         }
+        found.entry(line.payment.clone()).or_default().push(at_line);
     }
     Ok(found)
 }
@@ -283,6 +315,13 @@ pub enum Kind {
     Fee(i64),
     /// Only the amount fits.
     AmountOnly,
+    /// A larger payment to the same payee, which may cover several invoices.
+    Part {
+        /// What this invoice would leave of it.
+        rest: i64,
+        /// It already has another invoice.
+        shared: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -294,6 +333,10 @@ pub struct Candidate {
 struct BankLine {
     payment: Payment,
     description: String,
+    /// What the invoices so far leave of the payment.
+    open: i64,
+    /// The documents it paid.
+    invoices: Vec<u64>,
 }
 
 /// The bank lines that can pay an invoice, and the words that name the user.
@@ -322,7 +365,7 @@ impl Bank {
                 bank.own_words.extend(words(&payee));
                 continue;
             }
-            let cents = row.get(2)?;
+            let cents: i64 = row.get(2)?;
             if cents < 0 {
                 bank.lines.push(BankLine {
                     payment: Payment {
@@ -332,20 +375,29 @@ impl Bank {
                         payee,
                     },
                     description: row.get(5)?,
+                    open: -cents,
+                    invoices: Vec::new(),
                 });
             }
         }
         Ok(bank)
     }
 
-    /// Removes one such payment.
-    fn take(&mut self, payment: &Payment) {
-        if let Some(i) = self.lines.iter().position(|l| l.payment == *payment) {
-            self.lines.remove(i);
+    /// Uses one such payment for the document.
+    fn take(&mut self, payment: &Payment, document: &Document) {
+        let Totals { main, all } = totals(&document.text);
+        let full = -payment.cents;
+        let cents = main.filter(|_| !all.contains(&full)).unwrap_or(full);
+        let equal = self.lines.iter_mut().filter(|l| l.payment == *payment);
+        // Of equal payments, one that is already in use, if enough is left of it.
+        if let Some(line) = equal.min_by_key(|l| (l.open < cents, l.open)) {
+            line.open = (line.open - cents).max(0);
+            line.invoices.push(document.id);
         }
     }
 
-    /// The bank lines that may have paid the invoice; the best kind there is, and only that.
+    /// The bank lines that may have paid the invoice. Larger payments come last, and not at all if
+    /// there is an exact one.
     fn candidates(&self, document: &Document, refused: &[Payment]) -> Vec<Candidate> {
         let Totals { main, all } = totals(&document.text);
         let Some(total) = main else {
@@ -364,7 +416,9 @@ impl Bank {
             found.collect()
         };
         let same_amount = |line: &BankLine, days: i64| {
-            days.abs() <= MAX_DAYS_APART && all.contains(&-line.payment.cents)
+            line.invoices.is_empty()
+                && days.abs() <= MAX_DAYS_APART
+                && all.contains(&-line.payment.cents)
         };
         let exact = find(&|line, days| {
             (same_amount(line, days) && self.named(line, &text)).then_some(Kind::Exact)
@@ -372,17 +426,37 @@ impl Bank {
         if !exact.is_empty() {
             return exact;
         }
-        let with_fee = find(&|line, days| {
-            let fee = -line.payment.cents - total;
-            ((1..=MAX_FEE_CENTS).contains(&fee)
+        let is_fee = |line: &BankLine, days: i64| {
+            line.invoices.is_empty()
+                && (1..=MAX_FEE_CENTS).contains(&(line.open - total))
                 && (0..=MAX_DAYS_LATE).contains(&days)
+        };
+        let mut larger = find(&|line, days| {
+            let rest = line.open - total;
+            let shared = !line.invoices.is_empty();
+            (rest >= 0
+                && (rest > 0 || shared)
+                && days.abs() <= MAX_DAYS_APART
+                && !is_fee(line, days)
                 && self.named(line, &text))
-            .then_some(Kind::Fee(fee))
+            .then_some(Kind::Part { rest, shared })
         });
-        if !with_fee.is_empty() {
-            return with_fee;
+        let completes = |c: &Candidate| matches!(c.kind, Kind::Part { rest: 0, .. });
+        if larger.iter().any(completes) {
+            larger.retain(completes);
+            return larger;
         }
-        find(&|line, days| same_amount(line, days).then_some(Kind::AmountOnly))
+        larger.sort_by_key(|c| (c.payment.date - document.date).num_days().abs());
+        larger.truncate(MAX_LARGER_PAYMENTS);
+
+        let mut found = find(&|line, days| {
+            (is_fee(line, days) && self.named(line, &text)).then_some(Kind::Fee(line.open - total))
+        });
+        if found.is_empty() {
+            found = find(&|line, days| same_amount(line, days).then_some(Kind::AmountOnly));
+        }
+        found.extend(larger);
+        found
     }
 
     /// All telling words of the payee are in the text. A single one is too little: towns and
@@ -506,6 +580,8 @@ mod tests {
                 payee: payee.into(),
             },
             description: description.into(),
+            open: -cents,
+            invoices: Vec::new(),
         }
     }
 
@@ -596,8 +672,106 @@ mod tests {
         ];
         assert_eq!(
             found(lines, INVOICE),
-            [("2026-04-20".into(), Kind::Fee(500))]
+            [
+                ("2026-04-20".into(), Kind::Fee(500)),
+                // Before the invoice it can't be a fee.
+                (
+                    "2026-03-01".into(),
+                    Kind::Part {
+                        rest: 500,
+                        shared: false
+                    }
+                ),
+            ]
         );
+    }
+
+    #[test]
+    fn offers_the_nearest_larger_payments_after_the_same_amount() {
+        let mut lines = vec![line("2026-03-12", -12000, "Zahlungsdienst", "")];
+        for date in [
+            "2026-03-01",
+            "2026-03-05",
+            "2026-03-08",
+            "2026-03-09",
+            "2026-04-09",
+        ] {
+            lines.push(line(date, -15999, "Lampenwelt Müller", ""));
+        }
+        lines.push(line("2026-03-10", -15999, "Teeladen", ""));
+        let part = Kind::Part {
+            rest: 3999,
+            shared: false,
+        };
+        assert_eq!(
+            found(lines, INVOICE),
+            [
+                ("2026-03-12".into(), Kind::AmountOnly),
+                ("2026-03-09".into(), part),
+                ("2026-03-08".into(), part),
+                ("2026-03-05".into(), part),
+            ]
+        );
+    }
+
+    #[test]
+    fn one_payment_can_have_several_invoices() {
+        let data = tempfile::tempdir().unwrap();
+        let dirs = Dirs {
+            data: data.path().to_path_buf(),
+            formats: "unused".into(),
+            models: "unused".into(),
+        };
+        store::open_db(&dirs)
+            .unwrap()
+            .execute(
+                "insert into statement (account, source, date, party1, party2, description, cents, iban)
+                 values ('giro', 'a.csv', '2026-03-11', 'Erika', 'Lampenwelt Müller', '', -15999, '')",
+                [],
+            )
+            .unwrap();
+        let document = |id, text: &str| Document {
+            id,
+            title: format!("Rechnung {id}"),
+            date: day("2026-03-10"),
+            text: text.into(),
+        };
+        let at_line = || {
+            let (_, mut lines) = crate::report::bank_lines(&dirs, &Default::default()).unwrap();
+            let found = lines.remove(0).invoices;
+            let ids: Vec<u64> = found.invoices.iter().map(|i| i.id).collect();
+            (ids, found.rest)
+        };
+        let payment = || line("2026-03-11", -15999, "Lampenwelt Müller", "").payment;
+        let first = document(1, INVOICE);
+        store_documents(&dirs, std::slice::from_ref(&first)).unwrap();
+        assert_eq!(at_line(), (vec![], None));
+        answer(&dirs, 1, payment(), true).unwrap();
+        assert_eq!(at_line(), (vec![1], Some(Rest::WithoutInvoice(3999))));
+
+        // The rest is only suggested, even if it fits.
+        let second = document(2, "Lampenwelt Müller GmbH\nGesamtbetrag 39,99");
+        let third = document(3, "Lampenwelt Müller GmbH\nGesamtbetrag 45,00");
+        store_documents(&dirs, &[first, second, third]).unwrap();
+        let kinds = |id| {
+            let invoices = list(&dirs).unwrap();
+            let invoice = invoices.into_iter().find(|i| i.document.id == id).unwrap();
+            invoice
+                .candidates
+                .iter()
+                .map(|c| c.kind)
+                .collect::<Vec<_>>()
+        };
+        let completes = Kind::Part {
+            rest: 0,
+            shared: true,
+        };
+        assert_eq!((kinds(2), kinds(3)), (vec![completes], vec![]));
+        answer(&dirs, 2, payment(), true).unwrap();
+        assert_eq!(at_line(), (vec![2, 1], None));
+
+        ask_again(&dirs, 1).unwrap();
+        assert_eq!(at_line(), (vec![2], Some(Rest::WithoutInvoice(12000))));
     }
 
     #[test]
@@ -674,7 +848,12 @@ mod tests {
         let (_, lines) = crate::report::bank_lines(&dirs, &Default::default()).unwrap();
         let titles: Vec<_> = lines
             .iter()
-            .map(|l| l.invoice.as_ref().map(|i| (i.title.as_str(), i.paid)))
+            .map(|l| {
+                l.invoices
+                    .invoices
+                    .first()
+                    .map(|i| (i.title.as_str(), i.paid))
+            })
             .collect();
         assert_eq!(
             titles,

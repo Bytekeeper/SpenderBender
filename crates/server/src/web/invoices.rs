@@ -163,6 +163,11 @@ fn view(server: &Shared, invoice: &Invoice) -> InvoiceView {
             Kind::Exact => String::new(),
             Kind::Fee(fee) => format!("Possibly paid with a fee of {}", amount(fee)),
             Kind::AmountOnly => "Same amount, but the invoice doesn't name this payee".into(),
+            Kind::Part { rest: 0, .. } => "The rest of a payment with another invoice".into(),
+            Kind::Part { rest, shared: true } => {
+                format!("Has another invoice; {} would be left", amount(rest))
+            }
+            Kind::Part { rest, .. } => format!("{} more than this invoice", amount(rest)),
         };
         payment(&c.payment, note)
     });
