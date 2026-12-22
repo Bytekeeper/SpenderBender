@@ -7,20 +7,23 @@
   <link rel="stylesheet" href="/static/pure-min.css">
   <link rel="stylesheet" href="/static/style.css">
 </head>
-<body>
+<body class="{% block section %}{% endblock %}">
   {% block nav %}
-  <nav class="pure-menu pure-menu-horizontal">
-    <a class="pure-menu-heading" href="/">SpenderBender</a>
-    <ul class="pure-menu-list">
-      <li class="pure-menu-item"><a class="pure-menu-link" href="/">Spending</a></li>
-      <li class="pure-menu-item"><a class="pure-menu-link" href="/transactions">Transactions</a></li>
-      <li class="pure-menu-item"><a class="pure-menu-link" href="/groups">Groups</a></li>
-      <li class="pure-menu-item"><a class="pure-menu-link" href="/receipt-list">Receipts</a></li>
-      <li class="pure-menu-item"><a class="pure-menu-link" href="/accounts">Accounts</a></li>
-      <li class="pure-menu-item"><a class="pure-menu-link" href="/settings">Settings</a></li>
-      <li class="pure-menu-item"><a class="pure-menu-link" href="/pair">Phone</a></li>
-      <li class="pure-menu-item"><form method="post" action="/logout"><button class="pure-button" type="submit">Log out</button></form></li>
-    </ul>
+  <nav>
+    <a class="brand" href="/">SpenderBender</a>
+    <a class="spending" href="/">Spending</a>
+    <a class="transactions" href="/transactions">Transactions</a>
+    <a class="groups" href="/groups">Groups</a>
+    <a class="receipts" href="/receipt-list">Receipts</a>
+    <details class="more">
+      <summary>More</summary>
+      <div>
+        <a class="accounts" href="/accounts">Accounts</a>
+        <a class="settings" href="/settings">Settings</a>
+        <a class="phone" href="/pair">Phone</a>
+        <form method="post" action="/logout"><button type="submit">Log out</button></form>
+      </div>
+    </details>
   </nav>
   {% endblock %}
   <main>
