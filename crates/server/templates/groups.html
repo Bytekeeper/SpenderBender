@@ -25,19 +25,22 @@ What comes back reduces it and doesn't count as income. <b>Left out</b> groups c
   <tbody>
     {% for (group, value) in groups %}
     <tr><td>{{ group }}</td><td>
-      <form class="pure-form sort" method="post" action="/groups/type">
+      <form class="pure-form sort type" method="post" action="/groups/type">
         <input type="hidden" name="group" value="{{ group }}">
         <select name="type" aria-label="Type of {{ group }}">
           <option value=""{% if *value == "" %} selected{% endif %}>Spending or income</option>
           <option value="saved"{% if *value == "saved" %} selected{% endif %}>Saved</option>
           <option value="ignored"{% if *value == "ignored" %} selected{% endif %}>Left out</option>
         </select>
-        <button class="pure-button" type="submit">Save</button>
+        <noscript><button class="pure-button" type="submit">Save</button></noscript>
+        <span role="status"></span>
       </form></td></tr>
     {% endfor %}
   </tbody>
 </table>
 </div>
+
+<script src="/static/groups.js"></script>
 
 {% for (title, note, rows) in sorted %}
 {% if !rows.is_empty() %}

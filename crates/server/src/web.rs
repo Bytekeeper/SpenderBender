@@ -197,6 +197,7 @@ async fn asset(Path(file): Path<String>) -> Response {
         "pure-min.css" => ("text/css", include_str!("../res/pure-min.css")),
         "chart.js" => ("text/javascript", include_str!("../res/chart.js")),
         "confirm.js" => ("text/javascript", include_str!("../res/confirm.js")),
+        "groups.js" => ("text/javascript", include_str!("../res/groups.js")),
         "spending.js" => ("text/javascript", include_str!("../res/spending.js")),
         "style.css" => ("text/css", include_str!("../res/style.css")),
         _ => return StatusCode::NOT_FOUND.into_response(),
