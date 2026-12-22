@@ -22,13 +22,21 @@ const MAX_FEE_CENTS: i64 = 1500;
 const TOTAL_WORDS: [&str; 5] = ["gesamt", "summe", "total", "betrag", "zu zahlen"];
 /// These come after vouchers and advance payments, so they beat a larger total.
 const TO_PAY_WORDS: [&str; 3] = ["zahlbetrag", "zahlungsbetrag", "zu zahlen"];
-const NET_WORDS: [&str; 6] = [
+/// Lines with these have a part of the total, or what was saved.
+const PART_WORDS: [&str; 13] = [
     "netto",
     "steuerbetrag",
     "zzgl",
     "exkl",
     "mwst",
     "umsatzsteuer",
+    "zwischensumme",
+    "subtotal",
+    "ersparnis",
+    "gespart",
+    "rabatt",
+    "gutschein",
+    "uvp",
 ];
 /// With one of these, a line that also speaks of taxes has the full amount.
 const GROSS_WORDS: [&str; 4] = ["brutto", "inkl", "incl", "einschl"];
@@ -415,20 +423,27 @@ struct Totals {
     all: HashSet<i64>,
 }
 
-/// The amounts on lines that speak of a total, without net amounts and taxes, and the largest
-/// amount of all, as a total can stand on a line of its own.
+/// The amounts on lines that speak of a total, but not of a part of it. Only without any, it is
+/// the largest amount: that can also be a list price.
 fn totals(text: &str) -> Totals {
     let (mut to_pay, mut largest) = (0, 0);
     let mut all = HashSet::new();
-    for line in text.lines() {
+    // A label without an amount, which may follow on the next line.
+    let mut label = String::new();
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let folded = fold(line);
         // A line may list net amount, tax and total; the total is the largest.
         let Some(cents) = amounts(line).max() else {
+            label = folded;
             continue;
         };
         largest = largest.max(cents);
-        let line = fold(line);
+        let letters = folded.replace("eur", "");
+        let bare = !letters.contains(char::is_alphabetic);
+        let label = std::mem::take(&mut label);
+        let line = if bare { label } else { folded };
         let has = |words: &[&str]| words.iter().any(|w| line.contains(&fold(w)));
-        if has(&NET_WORDS) && !has(&GROSS_WORDS) {
+        if cents == 0 || has(&PART_WORDS) && !has(&GROSS_WORDS) {
             continue;
         }
         if has(&TOTAL_WORDS) {
@@ -438,11 +453,12 @@ fn totals(text: &str) -> Totals {
             to_pay = to_pay.max(cents);
         }
     }
-    all.insert(largest);
-    all.remove(&0);
-    let main = if to_pay > 0 { to_pay } else { largest };
+    if all.is_empty() && largest > 0 {
+        all.insert(largest);
+    }
+    let main = Some(to_pay).filter(|&cents| cents > 0);
     Totals {
-        main: Some(main).filter(|&m| m > 0),
+        main: main.or(all.iter().max().copied()),
         all,
     }
 }
@@ -540,6 +556,12 @@ mod tests {
         assert_eq!(read("Gesamtbetrag inkl. MwSt 202,30"), (20230, vec![20230]));
         let voucher = "Gesamtbetrag 202,30\nGutschein 20,00\nZahlbetrag 182,30";
         assert_eq!(read(voucher), (18230, vec![18230, 20230]));
+        let list_price = "UVP: 3.899,00\nGesamtersparnis 859,02\nGesamtbetrag: 3.039,98";
+        assert_eq!(read(list_price), (303998, vec![303998]));
+        assert_eq!(
+            read("UVP 60,00\nZwischensumme 55,00\nSumme\n\n50,00 EUR"),
+            (5000, vec![5000])
+        );
         // Paid in advance.
         assert_eq!(read("Gesamt 50,00\nZu zahlen 0,00"), (5000, vec![5000]));
         assert_eq!(read("Danke"), (0, vec![]));
