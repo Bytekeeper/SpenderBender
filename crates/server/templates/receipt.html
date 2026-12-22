@@ -34,9 +34,10 @@
       <button class="pure-button pure-button-primary" type="submit">Save and read again</button>
     </form>
     <form method="post" action="/receipt/{{ receipt.id }}/read-again"
-      {% if corrected %}onsubmit="return confirm('This deletes the text corrected by hand.')"{% endif %}>
+      {% if corrected %}data-confirm="This deletes the text corrected by hand."{% endif %}>
       <button class="pure-button" type="submit">Read photo again</button>
     </form>
+    <script src="/static/confirm.js"></script>
     {% endif %}
   </div>
 </div>

@@ -196,6 +196,7 @@ async fn asset(Path(file): Path<String>) -> Response {
     let (content_type, body) = match file.as_str() {
         "pure-min.css" => ("text/css", include_str!("../res/pure-min.css")),
         "chart.js" => ("text/javascript", include_str!("../res/chart.js")),
+        "confirm.js" => ("text/javascript", include_str!("../res/confirm.js")),
         "spending.js" => ("text/javascript", include_str!("../res/spending.js")),
         "style.css" => ("text/css", include_str!("../res/style.css")),
         _ => return StatusCode::NOT_FOUND.into_response(),
