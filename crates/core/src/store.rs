@@ -10,6 +10,7 @@
 //!   statements/<account>/*.csv     bank exports (source)
 //!   links.toml                     corrections for linking receipts to bank lines (source)
 //!   paperless.json                 the tagged documents in Paperless (copy)
+//!   invoices.toml                  which payments belong to which invoice (source)
 //! ```
 
 use crate::receipts::{self, PHOTO_EXTENSIONS};

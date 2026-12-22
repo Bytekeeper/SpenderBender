@@ -91,7 +91,7 @@ impl Words {
 }
 
 /// Banks and shops write "Bäcker", "Baecker" or "Backer" for the same name.
-fn fold(text: &str) -> String {
+pub(crate) fn fold(text: &str) -> String {
     text.to_lowercase()
         .replace('ß', "ss")
         .replace("ae", "a")

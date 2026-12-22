@@ -1,12 +1,45 @@
 //! Invoices from Paperless, and the bank lines that paid them.
 
-use crate::store::Dirs;
-use anyhow::{Context, Result};
+use crate::learn::fold;
+use crate::store::{self, read_toml, Dirs};
+use anyhow::{bail, Context, Result};
 use chrono::NaiveDate;
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Mutex;
 
 /// A copy of what Paperless has; every fetch replaces it.
 const DOCUMENTS: &str = "paperless.json";
+const ANSWERS: &str = "invoices.toml";
+
+/// Online shops often send the invoice after the payment, so this counts both ways.
+const MAX_DAYS_APART: i64 = 14;
+/// A forgotten invoice is paid after one or more reminders.
+const MAX_DAYS_LATE: i64 = 120;
+const MAX_FEE_CENTS: i64 = 1500;
+/// Parts of words count too, such as in "Rechnungsbetrag". Folded like the text.
+const TOTAL_WORDS: [&str; 5] = ["gesamt", "summe", "total", "betrag", "zu zahlen"];
+/// Words in payee names that say nothing about who it is.
+const COMMON_WORDS: [&str; 17] = [
+    "gmbh",
+    "mbh",
+    "ag",
+    "kg",
+    "co",
+    "ohg",
+    "ug",
+    "se",
+    "eg",
+    "sarl",
+    "ltd",
+    "inc",
+    "und",
+    "the",
+    "deutschland",
+    "germany",
+    "europe",
+];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Document {
@@ -27,10 +60,462 @@ pub fn documents(dirs: &Dirs) -> Result<Vec<Document>> {
 }
 
 pub fn store_documents(dirs: &Dirs, documents: &[Document]) -> Result<()> {
+    write_file(dirs, DOCUMENTS, &serde_json::to_vec(documents)?)
+}
+
+/// The user's answers, by the document's number.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct Answers {
+    paid_by: BTreeMap<String, Payment>,
+    not_paid_by: BTreeMap<String, Vec<Payment>>,
+}
+
+fn answers(dirs: &Dirs) -> Result<Answers> {
+    let path = dirs.data.join(ANSWERS);
+    if path.exists() {
+        read_toml(&path)
+    } else {
+        Ok(Answers::default())
+    }
+}
+
+pub struct Invoice {
+    pub document: Document,
+    /// The largest amount, if there is any.
+    pub total: Option<i64>,
+    /// The payment the user confirmed.
+    pub paid_by: Option<Payment>,
+    /// Payments to ask the user about; empty once there is a confirmed one.
+    pub candidates: Vec<Candidate>,
+    /// Number of payments the user said no to.
+    pub refused: usize,
+}
+
+/// All invoices, newest first.
+pub fn list(dirs: &Dirs) -> Result<Vec<Invoice>> {
+    let mut answers = answers(dirs)?;
+    let mut bank = store::read(dirs, Bank::load)?;
+    // A payment pays one invoice. Of two equal ones, the other stays open.
+    for paid_by in answers.paid_by.values() {
+        if let Some(i) = bank.lines.iter().position(|l| l.payment == *paid_by) {
+            bank.lines.remove(i);
+        }
+    }
+    let mut invoices: Vec<Invoice> = documents(dirs)?
+        .into_iter()
+        .map(|document| {
+            let id = document.id.to_string();
+            let refused = answers.not_paid_by.remove(&id).unwrap_or_default();
+            let paid_by = answers.paid_by.remove(&id);
+            Invoice {
+                total: totals(&document.text).into_iter().max(),
+                candidates: match paid_by {
+                    Some(_) => Vec::new(),
+                    None => bank.candidates(&document, &refused),
+                },
+                refused: refused.len(),
+                paid_by,
+                document,
+            }
+        })
+        .collect();
+    invoices.sort_by_key(|i| std::cmp::Reverse((i.document.date, i.document.id)));
+    Ok(invoices)
+}
+
+/// Saves whether the payment is the one for the invoice.
+pub fn answer(dirs: &Dirs, id: u64, payment: Payment, yes: bool) -> Result<()> {
+    change(dirs, |answers| {
+        // The page may be old, and another invoice may have the payment by now.
+        let offered = list(dirs)?
+            .iter()
+            .any(|i| i.document.id == id && i.candidates.iter().any(|c| c.payment == payment));
+        if !offered {
+            bail!("This payment is no longer among the suggestions");
+        }
+        if yes {
+            answers.paid_by.insert(id.to_string(), payment);
+        } else {
+            let refused = answers.not_paid_by.entry(id.to_string()).or_default();
+            refused.push(payment);
+        }
+        Ok(())
+    })
+}
+
+/// Forgets the answers for the invoice.
+pub fn ask_again(dirs: &Dirs, id: u64) -> Result<()> {
+    change(dirs, |answers| {
+        answers.paid_by.remove(&id.to_string());
+        answers.not_paid_by.remove(&id.to_string());
+        Ok(())
+    })
+}
+
+fn change(dirs: &Dirs, edit: impl FnOnce(&mut Answers) -> Result<()>) -> Result<()> {
+    // Two quick clicks must not overwrite each other's change.
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut answers = answers(dirs)?;
+    edit(&mut answers)?;
+    write_file(dirs, ANSWERS, toml::to_string(&answers)?.as_bytes())
+}
+
+fn write_file(dirs: &Dirs, name: &str, content: &[u8]) -> Result<()> {
     std::fs::create_dir_all(&dirs.data)?;
-    let path = dirs.data.join(DOCUMENTS);
+    let path = dirs.data.join(name);
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, serde_json::to_vec(documents)?)?;
+    std::fs::write(&tmp, content).with_context(|| format!("Writing {}", tmp.display()))?;
     std::fs::rename(&tmp, &path)?;
     Ok(())
+}
+
+/// A bank line, named by its content, as bank lines have no stable ID.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Payment {
+    pub account: String,
+    pub date: NaiveDate,
+    pub cents: i64,
+    pub payee: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// The payee and the amount are in the invoice.
+    Exact,
+    /// Paid later to the same payee, with this much on top, e.g. a reminder fee.
+    Fee(i64),
+    /// Only the amount fits.
+    AmountOnly,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Candidate {
+    pub payment: Payment,
+    pub kind: Kind,
+}
+
+struct BankLine {
+    payment: Payment,
+    description: String,
+}
+
+/// The bank lines that can pay an invoice, and the words that name the user.
+struct Bank {
+    lines: Vec<BankLine>,
+    own_words: HashSet<String>,
+}
+
+impl Bank {
+    fn load(conn: &Connection) -> Result<Bank> {
+        let mut stmt = conn.prepare(
+            "select account, date, cents, party1, party2, description,
+                exists (select 1 from own_iban o where o.iban = s.iban and o.account != s.account)
+             from statement s order by date, id",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut bank = Bank {
+            lines: Vec::new(),
+            own_words: HashSet::new(),
+        };
+        while let Some(row) = rows.next()? {
+            let (payer, payee): (String, String) = (row.get(3)?, row.get(4)?);
+            // Money moved between own accounts pays no invoice, but names the user twice.
+            if row.get(6)? {
+                bank.own_words.extend(words(&payer));
+                bank.own_words.extend(words(&payee));
+                continue;
+            }
+            let cents = row.get(2)?;
+            if cents < 0 {
+                bank.lines.push(BankLine {
+                    payment: Payment {
+                        account: row.get(0)?,
+                        date: row.get::<_, String>(1)?.parse()?,
+                        cents,
+                        payee,
+                    },
+                    description: row.get(5)?,
+                });
+            }
+        }
+        Ok(bank)
+    }
+
+    /// The bank lines that may have paid the invoice; the best kind there is, and only that.
+    fn candidates(&self, document: &Document, refused: &[Payment]) -> Vec<Candidate> {
+        let amounts = totals(&document.text);
+        let Some(&total) = amounts.iter().max() else {
+            return Vec::new();
+        };
+        let text: HashSet<String> = words(&document.text).collect();
+        let find = |kind: &dyn Fn(&BankLine, i64) -> Option<Kind>| -> Vec<Candidate> {
+            let open = |line: &&BankLine| !refused.contains(&line.payment);
+            let found = self.lines.iter().filter(open).filter_map(|line| {
+                let days = (line.payment.date - document.date).num_days();
+                Some(Candidate {
+                    payment: line.payment.clone(),
+                    kind: kind(line, days)?,
+                })
+            });
+            found.collect()
+        };
+        let same_amount = |line: &BankLine, days: i64| {
+            days.abs() <= MAX_DAYS_APART && amounts.contains(&-line.payment.cents)
+        };
+        let exact = find(&|line, days| {
+            (same_amount(line, days) && self.named(line, &text)).then_some(Kind::Exact)
+        });
+        if !exact.is_empty() {
+            return exact;
+        }
+        let with_fee = find(&|line, days| {
+            let fee = -line.payment.cents - total;
+            ((1..=MAX_FEE_CENTS).contains(&fee)
+                && (0..=MAX_DAYS_LATE).contains(&days)
+                && self.named(line, &text))
+            .then_some(Kind::Fee(fee))
+        });
+        if !with_fee.is_empty() {
+            return with_fee;
+        }
+        find(&|line, days| same_amount(line, days).then_some(Kind::AmountOnly))
+    }
+
+    /// All telling words of the payee are in the text. A single one is too little: towns and
+    /// parts of names are in many invoices.
+    fn named(&self, line: &BankLine, text: &HashSet<String>) -> bool {
+        let payee = &line.payment.payee;
+        // PayPal names the shop only in the description.
+        let shop = fold(payee)
+            .contains("paypal")
+            .then(|| line.description.split_once("Einkauf bei "))
+            .flatten();
+        let name = shop.map_or(payee.as_str(), |(_, shop)| shop);
+        let telling: Vec<String> = words(name)
+            .filter(|w| !self.own_words.contains(w) && !COMMON_WORDS.contains(&w.as_str()))
+            .collect();
+        let long = telling.iter().filter(|w| w.len() >= 4);
+        if long.clone().next().is_some() {
+            return long.clone().all(|w| text.contains(w));
+        }
+        !telling.is_empty() && telling.iter().all(|w| text.contains(w))
+    }
+}
+
+/// Lowercase words of at least two letters.
+fn words(text: &str) -> impl Iterator<Item = String> {
+    fold(text)
+        .split(|c: char| !c.is_alphabetic())
+        .filter(|w| w.len() >= 2)
+        .map(str::to_string)
+        .collect::<Vec<_>>()
+        .into_iter()
+}
+
+/// The amounts on lines that speak of a total, and the largest of all amounts.
+fn totals(text: &str) -> HashSet<i64> {
+    let mut totals = HashSet::new();
+    let mut largest = 0;
+    for line in text.lines() {
+        let folded = fold(line);
+        let is_total = TOTAL_WORDS.iter().any(|w| folded.contains(w));
+        for cents in amounts(line) {
+            largest = largest.max(cents);
+            if is_total {
+                totals.insert(cents);
+            }
+        }
+    }
+    totals.insert(largest);
+    totals.remove(&0);
+    totals
+}
+
+/// Amounts such as "1.234,56", "12,00" or "12.00".
+fn amounts(line: &str) -> impl Iterator<Item = i64> + '_ {
+    line.split(|c: char| !c.is_ascii_digit() && c != '.' && c != ',')
+        .map(|number| number.trim_matches(['.', ',']))
+        .filter_map(|number| {
+            let split = number.len().checked_sub(3)?;
+            let (whole, decimals) = (number.get(..split)?, number.get(split + 1..)?);
+            let decimal_sign = number.as_bytes()[split];
+            let mut groups = whole.split('.');
+            let first = groups.next()?;
+            let thousands: Vec<&str> = groups.collect();
+            let valid = !first.is_empty()
+                && !first.contains(',')
+                && !decimals.contains([',', '.'])
+                && thousands.iter().all(|g| g.len() == 3 && !g.contains(','))
+                && (thousands.is_empty() || (decimal_sign == b',' && first.len() <= 3))
+                && !decimal_sign.is_ascii_digit();
+            if !valid {
+                return None;
+            }
+            format!("{first}{}{decimals}", thousands.concat())
+                .parse()
+                .ok()
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn day(text: &str) -> NaiveDate {
+        text.parse().unwrap()
+    }
+
+    fn line(date: &str, cents: i64, payee: &str, description: &str) -> BankLine {
+        BankLine {
+            payment: Payment {
+                account: "giro".into(),
+                date: day(date),
+                cents,
+                payee: payee.into(),
+            },
+            description: description.into(),
+        }
+    }
+
+    fn found(lines: Vec<BankLine>, text: &str) -> Vec<(String, Kind)> {
+        let bank = Bank {
+            lines,
+            own_words: ["erika", "muster"].map(String::from).into(),
+        };
+        let document = Document {
+            id: 1,
+            title: "Rechnung".into(),
+            date: day("2026-03-10"),
+            text: text.into(),
+        };
+        bank.candidates(&document, &[])
+            .into_iter()
+            .map(|c| (c.payment.date.to_string(), c.kind))
+            .collect()
+    }
+
+    const INVOICE: &str = "Lampenwelt Müller GmbH\nErika Muster\n12345 Musterstadt\n\
+        Rechnungsdatum 10.03.2026\nStehlampe 100,84 EUR\nMwSt 19,16\nGesamtbetrag 120,00 EUR";
+
+    #[test]
+    fn reads_amounts() {
+        let read = |text| amounts(text).collect::<Vec<_>>();
+        assert_eq!(read("1.234,56 EUR 12,00EUR 7.50 €"), [123456, 1200, 750]);
+        assert_eq!(read("10.03.2026 1.234 12345 1,234.56 19,0 %"), [0; 0]);
+    }
+
+    #[test]
+    fn finds_the_payment_by_amount_and_payee() {
+        let lines = vec![
+            // Paid in advance, through PayPal.
+            line(
+                "2026-03-08",
+                -12000,
+                "PayPal Europe",
+                "1/. Lampenwelt, Ihr Einkauf bei Lampenwelt Mueller GmbH",
+            ),
+            line("2026-03-11", -12000, "Teeladen", "Danke"),
+            // Only a part of the name, or only the user's own, is in the invoice.
+            line("2026-03-11", -12000, "Backstube Müller", ""),
+            line("2026-03-11", -12000, "Erika Muster", "Lampe"),
+            line("2026-05-11", -12000, "Lampenwelt Müller", ""),
+        ];
+        assert_eq!(found(lines, INVOICE), [("2026-03-08".into(), Kind::Exact)]);
+    }
+
+    #[test]
+    fn finds_a_late_payment_with_a_fee() {
+        let lines = vec![
+            line("2026-03-01", -12500, "Lampenwelt Müller", ""),
+            line("2026-04-20", -12500, "Lampenwelt Müller", "Mahnung"),
+            line("2026-04-21", -12500, "Teeladen", ""),
+            line("2026-04-22", -14000, "Lampenwelt Müller", ""),
+        ];
+        assert_eq!(
+            found(lines, INVOICE),
+            [("2026-04-20".into(), Kind::Fee(500))]
+        );
+    }
+
+    #[test]
+    fn offers_the_same_amount_only_as_a_last_resort() {
+        let lines = vec![
+            line("2026-03-12", -12000, "Zahlungsdienst", ""),
+            line("2026-03-12", -11900, "Teeladen", ""),
+        ];
+        assert_eq!(
+            found(lines, INVOICE),
+            [("2026-03-12".into(), Kind::AmountOnly)]
+        );
+        assert!(found(vec![], "no amount").is_empty());
+    }
+
+    #[test]
+    fn short_payee_names_must_match_as_whole_words() {
+        let lines = || vec![line("2026-03-12", -900, "XYZ", "")];
+        assert_eq!(found(lines(), "XYZ Markt\nSumme 9,00")[0].1, Kind::Exact);
+        assert_eq!(found(lines(), "Axyzb\nSumme 9,00")[0].1, Kind::AmountOnly);
+    }
+
+    /// Two equal payments and two equal invoices, as from a monthly fee.
+    #[test]
+    fn keeps_the_answers() {
+        let data = tempfile::tempdir().unwrap();
+        let dirs = Dirs {
+            data: data.path().to_path_buf(),
+            formats: "unused".into(),
+            models: "unused".into(),
+        };
+        let conn = store::open_db(&dirs).unwrap();
+        for day in ["2026-03-11", "2026-03-12"] {
+            conn.execute(
+                "insert into statement (account, source, date, party1, party2, description, cents, iban)
+                 values ('giro', 'a.csv', ?1, 'Erika', 'Lampenwelt Müller', '', -12000, '')",
+                [day],
+            )
+            .unwrap();
+        }
+        let document = |id| Document {
+            id,
+            title: format!("Rechnung {id}"),
+            date: day("2026-03-10"),
+            text: INVOICE.into(),
+        };
+        store_documents(&dirs, &[document(1), document(2)]).unwrap();
+        let state = || {
+            let invoices = list(&dirs).unwrap();
+            let days = |c: &Vec<Candidate>| -> Vec<u32> {
+                c.iter()
+                    .map(|c| chrono::Datelike::day(&c.payment.date))
+                    .collect()
+            };
+            let state = invoices
+                .iter()
+                .map(|i| (i.document.id, i.paid_by.is_some(), days(&i.candidates)));
+            state.collect::<Vec<_>>()
+        };
+        let payment = |date| line(date, -12000, "Lampenwelt Müller", "").payment;
+        assert_eq!(
+            state(),
+            [(2, false, vec![11, 12]), (1, false, vec![11, 12])]
+        );
+
+        answer(&dirs, 1, payment("2026-03-11"), true).unwrap();
+        assert_eq!(state(), [(2, false, vec![12]), (1, true, vec![])]);
+        // Taken by now.
+        assert!(answer(&dirs, 2, payment("2026-03-11"), true).is_err());
+
+        answer(&dirs, 2, payment("2026-03-12"), false).unwrap();
+        assert_eq!(state(), [(2, false, vec![]), (1, true, vec![])]);
+
+        ask_again(&dirs, 1).unwrap();
+        ask_again(&dirs, 2).unwrap();
+        assert_eq!(
+            state(),
+            [(2, false, vec![11, 12]), (1, false, vec![11, 12])]
+        );
+    }
 }
