@@ -49,6 +49,7 @@ pub fn routes() -> Router<Shared> {
         .route("/settings/{file}", post(settings::save))
         .route("/receipt/{id}/photo", get(receipts::photo))
         .route("/receipt/{id}/text", post(receipts::correct))
+        .route("/receipt/{id}/read-again", post(receipts::read_again))
         .route(
             "/accounts/{account}/statements",
             post(accounts::upload).layer(axum::extract::DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),

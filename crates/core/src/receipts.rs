@@ -414,6 +414,21 @@ pub fn correct_text(dirs: &Dirs, id: &str, text: &str) -> Result<()> {
     Ok(())
 }
 
+/// Drops the hand-corrected and the cached OCR text and the receipt's reading, so the photo is
+/// read from scratch, e.g. after an OCR fix. Returns the photo's path for the reading queue.
+pub fn forget_reading(dirs: &Dirs, id: &str) -> Result<PathBuf> {
+    let path = find_photo(dirs, id).ok_or_else(|| anyhow!("Unknown receipt"))?;
+    let _reading = reading();
+    for extension in ["txt", "ocr.txt"] {
+        match std::fs::remove_file(path.with_extension(extension)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    }
+    open_db(dirs)?.execute("delete from receipt where photo = ?1", [file_name(&path)])?;
+    Ok(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

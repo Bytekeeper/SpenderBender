@@ -175,6 +175,24 @@ pub async fn correct(
     render_detail(&server, &id, done)
 }
 
+pub async fn read_again(
+    State(server): State<Shared>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(id): Path<String>,
+) -> Response {
+    if !may_change(&server, &headers, &uri) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let done = receipts::forget_reading(&server.dirs, &id).and_then(|path| {
+        server.queue.lock().unwrap().send(path)?;
+        Ok(Some(
+            "Reading the photo again; this takes a few seconds. Reload to see the result.".into(),
+        ))
+    });
+    render_detail(&server, &id, done)
+}
+
 fn render_detail(server: &Shared, id: &str, done: Result<Option<String>>) -> Response {
     let (message, error, status) = outcome(done);
     let detail = match receipts::detail(&server.dirs, id) {
