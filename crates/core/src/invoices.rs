@@ -18,8 +18,20 @@ const MAX_DAYS_APART: i64 = 14;
 /// A forgotten invoice is paid after one or more reminders.
 const MAX_DAYS_LATE: i64 = 120;
 const MAX_FEE_CENTS: i64 = 1500;
-/// Parts of words count too, such as in "Rechnungsbetrag". Folded like the text.
+/// Parts of words count too, such as in "Rechnungsbetrag".
 const TOTAL_WORDS: [&str; 5] = ["gesamt", "summe", "total", "betrag", "zu zahlen"];
+/// These come after vouchers and advance payments, so they beat a larger total.
+const TO_PAY_WORDS: [&str; 3] = ["zahlbetrag", "zahlungsbetrag", "zu zahlen"];
+const NET_WORDS: [&str; 6] = [
+    "netto",
+    "steuerbetrag",
+    "zzgl",
+    "exkl",
+    "mwst",
+    "umsatzsteuer",
+];
+/// With one of these, a line that also speaks of taxes has the full amount.
+const GROSS_WORDS: [&str; 4] = ["brutto", "inkl", "incl", "einschl"];
 /// Words in payee names that say nothing about who it is.
 const COMMON_WORDS: [&str; 19] = [
     "gmbh",
@@ -110,7 +122,7 @@ pub fn list(dirs: &Dirs) -> Result<Vec<Invoice>> {
         let id = document.id.to_string();
         let refused = answers.not_paid_by.remove(&id).unwrap_or_default();
         invoices.push(Invoice {
-            total: totals(&document.text).into_iter().max(),
+            total: totals(&document.text).main,
             paid_by: answers.paid_by.remove(&id),
             automatic: false,
             candidates: Vec::new(),
@@ -184,7 +196,7 @@ pub(crate) fn by_payment(dirs: &Dirs) -> Result<HashMap<Payment, Vec<AtLine>>> {
             let fee = invoice
                 .total
                 .map(|total| -payment.cents - total)
-                .filter(|&fee| fee > 0 && !totals.contains(&-payment.cents));
+                .filter(|&fee| fee > 0 && !totals.all.contains(&-payment.cents));
             found.entry(payment).or_default().push(AtLine {
                 id: invoice.document.id,
                 title: invoice.document.title.clone(),
@@ -327,8 +339,8 @@ impl Bank {
 
     /// The bank lines that may have paid the invoice; the best kind there is, and only that.
     fn candidates(&self, document: &Document, refused: &[Payment]) -> Vec<Candidate> {
-        let amounts = totals(&document.text);
-        let Some(&total) = amounts.iter().max() else {
+        let Totals { main, all } = totals(&document.text);
+        let Some(total) = main else {
             return Vec::new();
         };
         let text: HashSet<String> = words(&document.text).collect();
@@ -344,7 +356,7 @@ impl Bank {
             found.collect()
         };
         let same_amount = |line: &BankLine, days: i64| {
-            days.abs() <= MAX_DAYS_APART && amounts.contains(&-line.payment.cents)
+            days.abs() <= MAX_DAYS_APART && all.contains(&-line.payment.cents)
         };
         let exact = find(&|line, days| {
             (same_amount(line, days) && self.named(line, &text)).then_some(Kind::Exact)
@@ -396,23 +408,43 @@ fn words(text: &str) -> impl Iterator<Item = String> {
         .into_iter()
 }
 
-/// The amounts on lines that speak of a total, and the largest of all amounts.
-fn totals(text: &str) -> HashSet<i64> {
-    let mut totals = HashSet::new();
-    let mut largest = 0;
+struct Totals {
+    /// The amount to pay, as far as the text tells.
+    main: Option<i64>,
+    /// All amounts that a payment of the invoice may have.
+    all: HashSet<i64>,
+}
+
+/// The amounts on lines that speak of a total, without net amounts and taxes, and the largest
+/// amount of all, as a total can stand on a line of its own.
+fn totals(text: &str) -> Totals {
+    let (mut to_pay, mut largest) = (0, 0);
+    let mut all = HashSet::new();
     for line in text.lines() {
-        let folded = fold(line);
-        let is_total = TOTAL_WORDS.iter().any(|w| folded.contains(w));
-        for cents in amounts(line) {
-            largest = largest.max(cents);
-            if is_total {
-                totals.insert(cents);
-            }
+        // A line may list net amount, tax and total; the total is the largest.
+        let Some(cents) = amounts(line).max() else {
+            continue;
+        };
+        largest = largest.max(cents);
+        let line = fold(line);
+        let has = |words: &[&str]| words.iter().any(|w| line.contains(&fold(w)));
+        if has(&NET_WORDS) && !has(&GROSS_WORDS) {
+            continue;
+        }
+        if has(&TOTAL_WORDS) {
+            all.insert(cents);
+        }
+        if has(&TO_PAY_WORDS) {
+            to_pay = to_pay.max(cents);
         }
     }
-    totals.insert(largest);
-    totals.remove(&0);
-    totals
+    all.insert(largest);
+    all.remove(&0);
+    let main = if to_pay > 0 { to_pay } else { largest };
+    Totals {
+        main: Some(main).filter(|&m| m > 0),
+        all,
+    }
 }
 
 /// Amounts such as "1.234,56", "12,00" or "12.00".
@@ -486,6 +518,31 @@ mod tests {
         let read = |text| amounts(text).collect::<Vec<_>>();
         assert_eq!(read("1.234,56 EUR 12,00EUR 7.50 €"), [123456, 1200, 750]);
         assert_eq!(read("10.03.2026 1.234 12345 1,234.56 19,0 %"), [0; 0]);
+    }
+
+    #[test]
+    fn tells_the_total_from_net_amounts() {
+        let read = |text| {
+            let Totals { main, all } = totals(text);
+            let mut all: Vec<i64> = all.into_iter().collect();
+            all.sort();
+            (main.unwrap_or(0), all)
+        };
+        let invoice = "Gesamt netto: 170,00 €\nzzgl. 19 % MwSt: 32,30 €\nZahlungsbetrag: 202,30 €";
+        assert_eq!(read(invoice), (20230, vec![20230]));
+        // The total stands apart from its label.
+        let columns = "Summe netto 170,00\nSteuerbetrag 32,30\nZahlungsbetrag\n202,30";
+        assert_eq!(read(columns), (20230, vec![20230]));
+        assert_eq!(
+            read("Nettobetrag Steuer Bruttobetrag 170,00 32,30 202,30"),
+            (20230, vec![20230])
+        );
+        assert_eq!(read("Gesamtbetrag inkl. MwSt 202,30"), (20230, vec![20230]));
+        let voucher = "Gesamtbetrag 202,30\nGutschein 20,00\nZahlbetrag 182,30";
+        assert_eq!(read(voucher), (18230, vec![18230, 20230]));
+        // Paid in advance.
+        assert_eq!(read("Gesamt 50,00\nZu zahlen 0,00"), (5000, vec![5000]));
+        assert_eq!(read("Danke"), (0, vec![]));
     }
 
     #[test]
