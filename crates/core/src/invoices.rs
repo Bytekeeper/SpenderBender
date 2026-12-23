@@ -24,21 +24,18 @@ const MAX_LARGER_PAYMENTS: usize = 3;
 const TOTAL_WORDS: [&str; 5] = ["gesamt", "summe", "total", "betrag", "zu zahlen"];
 /// These come after vouchers and advance payments, so they beat a larger total.
 const TO_PAY_WORDS: [&str; 3] = ["zahlbetrag", "zahlungsbetrag", "zu zahlen"];
-/// Lines with these have a part of the total, or what was saved.
-const PART_WORDS: [&str; 13] = [
+/// Lines with these never have the total, whether taxes are included or not.
+const NEVER_TOTAL_WORDS: [&str; 5] = ["zwischensumme", "subtotal", "ersparnis", "gespart", "uvp"];
+/// Lines with these have a part of the total, unless they say it is included.
+const PART_WORDS: [&str; 8] = [
     "netto",
     "steuerbetrag",
     "zzgl",
     "exkl",
     "mwst",
     "umsatzsteuer",
-    "zwischensumme",
-    "subtotal",
-    "ersparnis",
-    "gespart",
     "rabatt",
     "gutschein",
-    "uvp",
 ];
 /// With one of these, a line that also speaks of taxes has the full amount.
 const GROSS_WORDS: [&str; 4] = ["brutto", "inkl", "incl", "einschl"];
@@ -328,6 +325,19 @@ pub enum Kind {
 pub struct Candidate {
     pub payment: Payment,
     pub kind: Kind,
+    /// Only for sorting, up to 100.
+    pub likelihood: i64,
+}
+
+/// A larger payment is less likely the less of it the invoice covers.
+fn likelihood(kind: Kind, total: i64) -> i64 {
+    match kind {
+        Kind::Exact => 100,
+        Kind::Part { rest: 0, .. } => 98,
+        Kind::Fee(_) => 95,
+        Kind::AmountOnly => 90,
+        Kind::Part { rest, .. } => 80 * total / (total + rest),
+    }
 }
 
 struct BankLine {
@@ -408,9 +418,11 @@ impl Bank {
             let open = |line: &&BankLine| !refused.contains(&line.payment);
             let found = self.lines.iter().filter(open).filter_map(|line| {
                 let days = (line.payment.date - document.date).num_days();
+                let kind = kind(line, days)?;
                 Some(Candidate {
                     payment: line.payment.clone(),
-                    kind: kind(line, days)?,
+                    kind,
+                    likelihood: likelihood(kind, total),
                 })
             });
             found.collect()
@@ -446,7 +458,10 @@ impl Bank {
             larger.retain(completes);
             return larger;
         }
-        larger.sort_by_key(|c| (c.payment.date - document.date).num_days().abs());
+        larger.sort_by_key(|c| {
+            let days = (c.payment.date - document.date).num_days().abs();
+            (-c.likelihood, days)
+        });
         larger.truncate(MAX_LARGER_PAYMENTS);
 
         let mut found = find(&|line, days| {
@@ -517,7 +532,7 @@ fn totals(text: &str) -> Totals {
         let label = std::mem::take(&mut label);
         let line = if bare { label } else { folded };
         let has = |words: &[&str]| words.iter().any(|w| line.contains(&fold(w)));
-        if cents == 0 || has(&PART_WORDS) && !has(&GROSS_WORDS) {
+        if cents == 0 || has(&NEVER_TOTAL_WORDS) || has(&PART_WORDS) && !has(&GROSS_WORDS) {
             continue;
         }
         if has(&TOTAL_WORDS) {
@@ -638,6 +653,8 @@ mod tests {
             read("UVP 60,00\nZwischensumme 55,00\nSumme\n\n50,00 EUR"),
             (5000, vec![5000])
         );
+        let subtotal = "Zwischensumme (inkl. USt): 96,88 €\nGesamtsumme (inkl. USt): 85,25 €";
+        assert_eq!(read(subtotal), (8525, vec![8525]));
         // Paid in advance.
         assert_eq!(read("Gesamt 50,00\nZu zahlen 0,00"), (5000, vec![5000]));
         assert_eq!(read("Danke"), (0, vec![]));
@@ -712,6 +729,16 @@ mod tests {
                 ("2026-03-05".into(), part),
             ]
         );
+    }
+
+    #[test]
+    fn offers_the_larger_payment_first_that_the_invoice_covers_most() {
+        let lines = vec![
+            line("2026-03-10", -300000, "Lampenwelt Müller", ""),
+            line("2026-03-02", -15999, "Lampenwelt Müller", ""),
+        ];
+        let days: Vec<_> = found(lines, INVOICE).into_iter().map(|f| f.0).collect();
+        assert_eq!(days, ["2026-03-02", "2026-03-10"]);
     }
 
     #[test]

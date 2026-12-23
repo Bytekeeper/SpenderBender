@@ -131,6 +131,11 @@ fn render(server: &Shared, done: Result<Option<String>>) -> Response {
             return (StatusCode::INTERNAL_SERVER_ERROR, format!("Error: {e:#}")).into_response()
         }
     };
+    let mut to_confirm: Vec<&Invoice> = invoices
+        .iter()
+        .filter(|i| !i.candidates.is_empty())
+        .collect();
+    to_confirm.sort_by_key(|i| std::cmp::Reverse(i.candidates.iter().map(|c| c.likelihood).max()));
     let views = |wanted: &dyn Fn(&Invoice) -> bool| {
         let wanted = invoices.iter().filter(|i| wanted(i));
         wanted.map(|i| view(server, i)).collect::<Vec<_>>()
@@ -140,7 +145,7 @@ fn render(server: &Shared, done: Result<Option<String>>) -> Response {
         InvoicesPage {
             connected: server.paperless.is_some(),
             tag: server.paperless.as_ref().and_then(|p| p.tag.clone()),
-            to_confirm: views(&|i| !i.candidates.is_empty()),
+            to_confirm: to_confirm.into_iter().map(|i| view(server, i)).collect(),
             without_payment: views(&|i| i.candidates.is_empty() && i.paid_by.is_none()),
             paid: views(&|i| i.paid_by.is_some()),
             message,
