@@ -162,10 +162,14 @@ fn view(server: &Shared, invoice: &Invoice) -> InvoiceView {
         payment: payment.clone(),
         note,
     };
-    let confirmed = invoice.paid_by.iter().map(|p| payment(p, String::new()));
+    let confirmed = invoice.paid_by.iter().map(|p| {
+        let note = if p.cents > 0 { "refund" } else { "" };
+        payment(p, note.into())
+    });
     let candidates = invoice.candidates.iter().map(|c| {
         let note = match c.kind {
             Kind::Exact => String::new(),
+            Kind::Refund => "Refund: this money came in".into(),
             Kind::Fee(fee) => format!("Possibly paid with a fee of {}", amount(fee)),
             Kind::AmountOnly => "Same amount, but the invoice doesn't name this payee".into(),
             Kind::Part { rest: 0, .. } => "The rest of a payment with another invoice".into(),

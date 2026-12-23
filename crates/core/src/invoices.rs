@@ -172,7 +172,7 @@ fn clear_cases(
             continue;
         }
         let mut exact = bank.candidates(&invoice.document, refused);
-        exact.retain(|c| c.kind == Kind::Exact);
+        exact.retain(|c| matches!(c.kind, Kind::Exact | Kind::Refund));
         for candidate in &exact {
             *wanted.entry(candidate.payment.clone()).or_default() += 1;
         }
@@ -301,6 +301,7 @@ pub struct Payment {
     pub account: String,
     pub date: NaiveDate,
     pub cents: i64,
+    /// Who paid, if the money came in.
     pub payee: String,
 }
 
@@ -308,6 +309,8 @@ pub struct Payment {
 pub enum Kind {
     /// The payee and the amount are in the invoice.
     Exact,
+    /// The same, but the money came in.
+    Refund,
     /// Paid later to the same payee, with this much on top, e.g. a reminder fee.
     Fee(i64),
     /// Only the amount fits.
@@ -332,7 +335,7 @@ pub struct Candidate {
 /// A larger payment is less likely the less of it the invoice covers.
 fn likelihood(kind: Kind, total: i64) -> i64 {
     match kind {
-        Kind::Exact => 100,
+        Kind::Exact | Kind::Refund => 100,
         Kind::Part { rest: 0, .. } => 98,
         Kind::Fee(_) => 95,
         Kind::AmountOnly => 90,
@@ -349,7 +352,7 @@ struct BankLine {
     invoices: Vec<u64>,
 }
 
-/// The bank lines that can pay an invoice, and the words that name the user.
+/// The bank lines that can pay or refund an invoice, and the words that name the user.
 struct Bank {
     lines: Vec<BankLine>,
     own_words: HashSet<String>,
@@ -376,16 +379,16 @@ impl Bank {
                 continue;
             }
             let cents: i64 = row.get(2)?;
-            if cents < 0 {
+            if cents != 0 {
                 bank.lines.push(BankLine {
                     payment: Payment {
                         account: row.get(0)?,
                         date: row.get::<_, String>(1)?.parse()?,
                         cents,
-                        payee,
+                        payee: if cents < 0 { payee } else { payer },
                     },
                     description: row.get(5)?,
-                    open: -cents,
+                    open: cents.abs(),
                     invoices: Vec::new(),
                 });
             }
@@ -396,7 +399,7 @@ impl Bank {
     /// Uses one such payment for the document.
     fn take(&mut self, payment: &Payment, document: &Document) {
         let Totals { main, all } = totals(&document.text);
-        let full = -payment.cents;
+        let full = payment.cents.abs();
         let cents = main.filter(|_| !all.contains(&full)).unwrap_or(full);
         let equal = self.lines.iter_mut().filter(|l| l.payment == *payment);
         // Of equal payments, one that is already in use, if enough is left of it.
@@ -427,26 +430,35 @@ impl Bank {
             });
             found.collect()
         };
+        let is_paid = |line: &BankLine| line.payment.cents < 0;
         let same_amount = |line: &BankLine, days: i64| {
             line.invoices.is_empty()
                 && days.abs() <= MAX_DAYS_APART
-                && all.contains(&-line.payment.cents)
+                && all.contains(&line.payment.cents.abs())
         };
+        // After a full return both fit, and only the user can tell which one it is.
         let exact = find(&|line, days| {
-            (same_amount(line, days) && self.named(line, &text)).then_some(Kind::Exact)
+            let kind = if is_paid(line) {
+                Kind::Exact
+            } else {
+                Kind::Refund
+            };
+            (same_amount(line, days) && self.named(line, &text)).then_some(kind)
         });
         if !exact.is_empty() {
             return exact;
         }
         let is_fee = |line: &BankLine, days: i64| {
-            line.invoices.is_empty()
+            is_paid(line)
+                && line.invoices.is_empty()
                 && (1..=MAX_FEE_CENTS).contains(&(line.open - total))
                 && (0..=MAX_DAYS_LATE).contains(&days)
         };
         let mut larger = find(&|line, days| {
             let rest = line.open - total;
             let shared = !line.invoices.is_empty();
-            (rest >= 0
+            (is_paid(line)
+                && rest >= 0
                 && (rest > 0 || shared)
                 && days.abs() <= MAX_DAYS_APART
                 && !is_fee(line, days)
@@ -468,7 +480,9 @@ impl Bank {
             (is_fee(line, days) && self.named(line, &text)).then_some(Kind::Fee(line.open - total))
         });
         if found.is_empty() {
-            found = find(&|line, days| same_amount(line, days).then_some(Kind::AmountOnly));
+            found = find(&|line, days| {
+                (is_paid(line) && same_amount(line, days)).then_some(Kind::AmountOnly)
+            });
         }
         found.extend(larger);
         found
@@ -595,7 +609,7 @@ mod tests {
                 payee: payee.into(),
             },
             description: description.into(),
-            open: -cents,
+            open: cents.abs(),
             invoices: Vec::new(),
         }
     }
@@ -819,6 +833,64 @@ mod tests {
         let lines = || vec![line("2026-03-12", -900, "XYZ", "")];
         assert_eq!(found(lines(), "XYZ Markt\nSumme 9,00")[0].1, Kind::Exact);
         assert_eq!(found(lines(), "Axyzb\nSumme 9,00")[0].1, Kind::AmountOnly);
+    }
+
+    #[test]
+    fn finds_a_refund() {
+        let refund = || line("2026-03-15", 12000, "Lampenwelt Müller", "");
+        let larger = line("2026-03-10", -300000, "Lampenwelt Müller", "");
+        let day = String::from("2026-03-15");
+        assert_eq!(
+            found(vec![larger, refund()], INVOICE),
+            [(day.clone(), Kind::Refund)]
+        );
+        // A full return: the document can be the invoice or the credit note.
+        let paid = line("2026-03-11", -12000, "Lampenwelt Müller", "");
+        assert_eq!(
+            found(vec![paid, refund()], INVOICE),
+            [("2026-03-11".into(), Kind::Exact), (day, Kind::Refund)]
+        );
+        // Money from others, or another amount, is no refund.
+        let others = vec![
+            line("2026-03-15", 12000, "Teeladen", ""),
+            line("2026-03-15", 12500, "Lampenwelt Müller", ""),
+        ];
+        assert_eq!(found(others, INVOICE), []);
+    }
+
+    #[test]
+    fn links_a_refund_to_the_incoming_line() {
+        let data = tempfile::tempdir().unwrap();
+        let dirs = Dirs {
+            data: data.path().to_path_buf(),
+            formats: "unused".into(),
+            models: "unused".into(),
+        };
+        store::open_db(&dirs)
+            .unwrap()
+            .execute_batch(
+                "insert into statement (account, source, date, party1, party2, description, cents, iban)
+                 values ('giro', 'a.csv', '2026-03-10', 'Erika', 'Lampenwelt Müller', '', -300000, ''),
+                        ('giro', 'a.csv', '2026-03-15', 'Lampenwelt Müller', 'Erika', '', 12000, '')",
+            )
+            .unwrap();
+        let document = Document {
+            id: 1,
+            title: "Erstattung".into(),
+            date: day("2026-03-14"),
+            text: INVOICE.into(),
+        };
+        store_documents(&dirs, &[document]).unwrap();
+        let (_, lines) = crate::report::bank_lines(&dirs, &Default::default()).unwrap();
+        let at_line = lines.iter().map(|l| {
+            let paid = l.invoices.invoices.iter().map(|i| i.paid).collect();
+            (l.cents, paid, l.invoices.rest)
+        });
+        let at_line: Vec<(i64, Vec<bool>, Option<Rest>)> = at_line.collect();
+        assert_eq!(
+            at_line,
+            [(-300000, vec![], None), (12000, vec![true], None)]
+        );
     }
 
     /// Two equal payments and two equal invoices, as from a monthly fee.
