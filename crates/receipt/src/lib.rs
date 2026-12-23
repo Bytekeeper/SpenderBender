@@ -245,7 +245,14 @@ pub fn parse(text: &str, formats: &[ShopFormat]) -> Result<Receipt> {
         }
     }
     if let Some(items) = pair_by_order(text, format) {
-        receipt.items = items;
+        let by_line = std::mem::replace(&mut receipt.items, items);
+        // A stray unit price can stand in for a missing price and shift all others.
+        if !receipt.is_balanced() {
+            let by_order = std::mem::replace(&mut receipt.items, by_line);
+            if !receipt.is_balanced() {
+                receipt.items = by_order;
+            }
+        }
     }
     Ok(receipt)
 }
@@ -388,6 +395,35 @@ mod tests {
             cents,
             tax_class: None,
         }
+    }
+
+    /// The count of the deposit is on the line above, and its unit price stands alone.
+    #[test]
+    fn keeps_a_balanced_list_despite_a_stray_unit_price() {
+        let text = "\
+ALDI
+6× 203648 Wasser 6x1,51 1,74 B
+0.25
+80000291 Pfand 1,50 B
+477171 Chips 200g 1,39 A
+K-U-N-D-E-N-B-E-L-E-G
+Betrag 4,63 EUR
+";
+        let receipt = parse(text, &load_format("aldi")).unwrap();
+        assert!(receipt.is_balanced());
+        let items: Vec<_> = receipt
+            .items
+            .iter()
+            .map(|i| (i.article.as_deref(), i.name.as_str(), i.cents))
+            .collect();
+        assert_eq!(
+            items,
+            [
+                (Some("203648"), "Wasser 6x1,51", 174),
+                (Some("80000291"), "Pfand", 150),
+                (Some("477171"), "Chips 200g", 139),
+            ]
+        );
     }
 
     #[test]
